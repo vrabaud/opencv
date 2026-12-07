@@ -34,10 +34,58 @@ static void checkOperandsExist(const Mat& a, const Mat& b)
 }
 
 
+enum MatOpKind {
+    MATOP_GENERIC = 0, MATOP_IDENTITY = 1, MATOP_ADDEX = 2, MATOP_BIN = 3,
+    MATOP_CMP = 4, MATOP_GEMM = 5, MATOP_INVERT = 6, MATOP_T = 7,
+    MATOP_SOLVE = 8, MATOP_INITIALIZER = 9,
+};
+
+class MatOp_Add CV_FINAL : public MatOp {
+public:
+    MatOp_Add() : MatOp(MATOP_ADDEX) {}
+    bool elementWise(const MatExpr&) const CV_OVERRIDE { return true; }
+    void assign(const MatExpr& e, Mat& m, int _type=-1) const CV_OVERRIDE {
+        Mat temp, &dst = _type == -1 || e.a.type() == _type ? m : temp;
+        cv::add(e.a, e.b, dst);
+        if (dst.data != m.data) dst.convertTo(m, m.type());
+    }
+    static void makeExpr(MatExpr& res, const Mat& a, const Mat& b) {
+        static const MatOp_Add inst; res = MatExpr(&inst, 0, a, b, Mat(), 1, 1);
+    }
+};
+
+class MatOp_Sub CV_FINAL : public MatOp {
+public:
+    MatOp_Sub() : MatOp(MATOP_ADDEX) {}
+    bool elementWise(const MatExpr&) const CV_OVERRIDE { return true; }
+    void assign(const MatExpr& e, Mat& m, int _type=-1) const CV_OVERRIDE {
+        Mat temp, &dst = _type == -1 || e.a.type() == _type ? m : temp;
+        cv::subtract(e.a, e.b, dst);
+        if (dst.data != m.data) dst.convertTo(m, m.type());
+    }
+    static void makeExpr(MatExpr& res, const Mat& a, const Mat& b) {
+        static const MatOp_Sub inst; res = MatExpr(&inst, 0, a, b, Mat(), 1, -1);
+    }
+};
+
+class MatOp_T_Unit CV_FINAL : public MatOp {
+public:
+    MatOp_T_Unit() : MatOp(MATOP_T) {}
+    bool elementWise(const MatExpr&) const CV_OVERRIDE { return false; }
+    void assign(const MatExpr& e, Mat& m, int _type=-1) const CV_OVERRIDE {
+        Mat temp, &dst = _type == -1 || _type == e.a.type() ? m : temp;
+        cv::transpose(e.a, dst);
+        if (dst.data != m.data) dst.convertTo(m, _type);
+    }
+    static void makeExpr(MatExpr& res, const Mat& a) {
+        static const MatOp_T_Unit inst; res = MatExpr(&inst, 0, a, Mat(), Mat(), 1, 0);
+    }
+};
+
 class MatOp_Identity CV_FINAL : public MatOp
 {
 public:
-    MatOp_Identity() {}
+    MatOp_Identity() : MatOp(MATOP_IDENTITY) {}
     virtual ~MatOp_Identity() {}
 
     bool elementWise(const MatExpr& /*expr*/) const CV_OVERRIDE { return true; }
@@ -51,47 +99,50 @@ static MatOp_Identity g_MatOp_Identity;
 class MatOp_AddEx CV_FINAL : public MatOp
 {
 public:
-    MatOp_AddEx() {}
+    MatOp_AddEx() : MatOp(MATOP_ADDEX) {}
     virtual ~MatOp_AddEx() {}
 
     bool elementWise(const MatExpr& /*expr*/) const CV_OVERRIDE { return true; }
     void assign(const MatExpr& expr, Mat& m, int type=-1) const CV_OVERRIDE;
-
-    void add(const MatExpr& e1, const Scalar& s, MatExpr& res) const CV_OVERRIDE;
-    void subtract(const Scalar& s, const MatExpr& expr, MatExpr& res) const CV_OVERRIDE;
-    void multiply(const MatExpr& e1, double s, MatExpr& res) const CV_OVERRIDE;
-    void divide(double s, const MatExpr& e, MatExpr& res) const CV_OVERRIDE;
-
-    void transpose(const MatExpr& e1, MatExpr& res) const CV_OVERRIDE;
-    void abs(const MatExpr& expr, MatExpr& res) const CV_OVERRIDE;
 
     static void makeExpr(MatExpr& res, const Mat& a, const Mat& b, double alpha, double beta, const Scalar& s=Scalar());
 };
 
 static MatOp_AddEx g_MatOp_AddEx;
 
-class MatOp_Bin CV_FINAL : public MatOp
+template <char OpChar>
+class MatOp_Bin_T CV_FINAL : public MatOp
 {
 public:
-    MatOp_Bin() {}
-    virtual ~MatOp_Bin() {}
-
-    bool elementWise(const MatExpr& /*expr*/) const CV_OVERRIDE { return true; }
-    void assign(const MatExpr& expr, Mat& m, int type=-1) const CV_OVERRIDE;
-
-    void multiply(const MatExpr& e1, double s, MatExpr& res) const CV_OVERRIDE;
-    void divide(double s, const MatExpr& e, MatExpr& res) const CV_OVERRIDE;
-
-    static void makeExpr(MatExpr& res, char op, const Mat& a, const Mat& b, double scale=1);
-    static void makeExpr(MatExpr& res, char op, const Mat& a, const Scalar& s);
+    MatOp_Bin_T() : MatOp(MATOP_BIN) {}
+    virtual ~MatOp_Bin_T() {}
+    bool elementWise(const MatExpr&) const CV_OVERRIDE { return true; }
+    void assign(const MatExpr& e, Mat& m, int _type=-1) const CV_OVERRIDE
+    {
+        Mat temp, &dst = _type == -1 || e.a.type() == _type ? m : temp;
+        if constexpr (OpChar == '*') cv::multiply(e.a, e.b, dst, e.alpha);
+        else if constexpr (OpChar == '/') { if (e.b.data) cv::divide(e.a, e.b, dst, e.alpha); else cv::divide(e.alpha, e.a, dst); }
+        else if constexpr (OpChar == '&') { if (e.b.data) bitwise_and(e.a, e.b, dst); else bitwise_and(e.a, e.s, dst); }
+        else if constexpr (OpChar == '|') { if (e.b.data) bitwise_or(e.a, e.b, dst); else bitwise_or(e.a, e.s, dst); }
+        else if constexpr (OpChar == '^') { if (e.b.data) bitwise_xor(e.a, e.b, dst); else bitwise_xor(e.a, e.s, dst); }
+        else if constexpr (OpChar == '~') bitwise_not(e.a, dst);
+        else if constexpr (OpChar == 'm') cv::min(e.a, e.b, dst);
+        else if constexpr (OpChar == 'n') cv::min(e.a, e.s[0], dst);
+        else if constexpr (OpChar == 'M') cv::max(e.a, e.b, dst);
+        else if constexpr (OpChar == 'N') cv::max(e.a, e.s[0], dst);
+        else if constexpr (OpChar == 'a') { if (e.b.data) cv::absdiff(e.a, e.b, dst); else cv::absdiff(e.a, e.s, dst); }
+        if (dst.data != m.data) dst.convertTo(m, _type);
+    }
+    static void makeExpr(MatExpr& res, const Mat& a, const Mat& b, double scale=1)
+    { static const MatOp_Bin_T<OpChar> inst; res = MatExpr(&inst, OpChar, a, b, Mat(), scale, b.data ? 1 : 0); }
+    static void makeExpr(MatExpr& res, const Mat& a, const Scalar& s)
+    { static const MatOp_Bin_T<OpChar> inst; res = MatExpr(&inst, OpChar, a, Mat(), Mat(), 1, 0, s); }
 };
-
-static MatOp_Bin g_MatOp_Bin;
 
 class MatOp_Cmp CV_FINAL : public MatOp
 {
 public:
-    MatOp_Cmp() {}
+    MatOp_Cmp() : MatOp(MATOP_CMP) {}
     virtual ~MatOp_Cmp() {}
 
     bool elementWise(const MatExpr& /*expr*/) const CV_OVERRIDE { return true; }
@@ -106,17 +157,11 @@ static MatOp_Cmp g_MatOp_Cmp;
 class MatOp_GEMM CV_FINAL : public MatOp
 {
 public:
-    MatOp_GEMM() {}
+    MatOp_GEMM() : MatOp(MATOP_GEMM) {}
     virtual ~MatOp_GEMM() {}
 
     bool elementWise(const MatExpr& /*expr*/) const CV_OVERRIDE { return false; }
     void assign(const MatExpr& expr, Mat& m, int type=-1) const CV_OVERRIDE;
-
-    void add(const MatExpr& e1, const MatExpr& e2, MatExpr& res) const CV_OVERRIDE;
-    void subtract(const MatExpr& e1, const MatExpr& e2, MatExpr& res) const CV_OVERRIDE;
-    void multiply(const MatExpr& e, double s, MatExpr& res) const CV_OVERRIDE;
-
-    void transpose(const MatExpr& expr, MatExpr& res) const CV_OVERRIDE;
 
     Size size(const MatExpr& expr) const CV_OVERRIDE
     {
@@ -136,13 +181,11 @@ static MatOp_GEMM g_MatOp_GEMM;
 class MatOp_Invert CV_FINAL : public MatOp
 {
 public:
-    MatOp_Invert() {}
+    MatOp_Invert() : MatOp(MATOP_INVERT) {}
     virtual ~MatOp_Invert() {}
 
     bool elementWise(const MatExpr& /*expr*/) const CV_OVERRIDE { return false; }
     void assign(const MatExpr& expr, Mat& m, int type=-1) const CV_OVERRIDE;
-
-    void matmul(const MatExpr& expr1, const MatExpr& expr2, MatExpr& res) const CV_OVERRIDE;
 
     static void makeExpr(MatExpr& res, int method, const Mat& m);
 };
@@ -152,14 +195,11 @@ static MatOp_Invert g_MatOp_Invert;
 class MatOp_T CV_FINAL : public MatOp
 {
 public:
-    MatOp_T() {}
+    MatOp_T() : MatOp(MATOP_T) {}
     virtual ~MatOp_T() {}
 
     bool elementWise(const MatExpr& /*expr*/) const CV_OVERRIDE { return false; }
     void assign(const MatExpr& expr, Mat& m, int type=-1) const CV_OVERRIDE;
-
-    void multiply(const MatExpr& e1, double s, MatExpr& res) const CV_OVERRIDE;
-    void transpose(const MatExpr& expr, MatExpr& res) const CV_OVERRIDE;
 
     static void makeExpr(MatExpr& res, const Mat& a, double alpha=1);
 };
@@ -169,7 +209,7 @@ static MatOp_T g_MatOp_T;
 class MatOp_Solve CV_FINAL : public MatOp
 {
 public:
-    MatOp_Solve() {}
+    MatOp_Solve() : MatOp(MATOP_SOLVE) {}
     virtual ~MatOp_Solve() {}
 
     bool elementWise(const MatExpr& /*expr*/) const CV_OVERRIDE { return false; }
@@ -183,13 +223,11 @@ static MatOp_Solve g_MatOp_Solve;
 class MatOp_Initializer CV_FINAL : public MatOp
 {
 public:
-    MatOp_Initializer() {}
+    MatOp_Initializer() : MatOp(MATOP_INITIALIZER) {}
     virtual ~MatOp_Initializer() {}
 
     bool elementWise(const MatExpr& /*expr*/) const CV_OVERRIDE { return false; }
     void assign(const MatExpr& expr, Mat& m, int type=-1) const CV_OVERRIDE;
-
-    void multiply(const MatExpr& e, double s, MatExpr& res) const CV_OVERRIDE;
 
     static void makeExpr(MatExpr& res, int method, Size sz, int type, double alpha=1);
     static void makeExpr(MatExpr& res, int method, int ndims, const int* sizes, int type, double alpha=1);
@@ -200,22 +238,20 @@ static MatOp_Initializer* getGlobalMatOpInitializer()
     CV_SINGLETON_LAZY_INIT(MatOp_Initializer, new MatOp_Initializer())
 }
 
-static inline bool isIdentity(const MatExpr& e) { return e.op == &g_MatOp_Identity; }
-static inline bool isAddEx(const MatExpr& e) { return e.op == &g_MatOp_AddEx; }
+static inline bool isIdentity(const MatExpr& e) { return e.op && e.op->op_kind == MATOP_IDENTITY; }
+static inline bool isAddEx(const MatExpr& e) { return e.op && e.op->op_kind == MATOP_ADDEX; }
 static inline bool isScaled(const MatExpr& e) { return isAddEx(e) && (!e.b.data || e.beta == 0) && e.s == Scalar(); }
-static inline bool isBin(const MatExpr& e, char c) { return e.op == &g_MatOp_Bin && e.flags == c; }
-static inline bool isCmp(const MatExpr& e) { return e.op == &g_MatOp_Cmp; }
+static inline bool isBin(const MatExpr& e, char c) { return e.op && e.op->op_kind == MATOP_BIN && e.flags == c; }
+static inline bool isCmp(const MatExpr& e) { return e.op && e.op->op_kind == MATOP_CMP; }
 static inline bool isReciprocal(const MatExpr& e) { return isBin(e,'/') && (!e.b.data || e.beta == 0); }
-static inline bool isT(const MatExpr& e) { return e.op == &g_MatOp_T; }
-static inline bool isInv(const MatExpr& e) { return e.op == &g_MatOp_Invert; }
-static inline bool isSolve(const MatExpr& e) { return e.op == &g_MatOp_Solve; }
-//static inline bool isGEMM(const MatExpr& e) { return e.op == &g_MatOp_GEMM; }
-static inline bool isMatProd(const MatExpr& e) { return e.op == &g_MatOp_GEMM && (!e.c.data || e.beta == 0); }
-static inline bool isInitializer(const MatExpr& e) { return e.op == getGlobalMatOpInitializer(); }
+static inline bool isT(const MatExpr& e) { return e.op && e.op->op_kind == MATOP_T; }
+static inline bool isInv(const MatExpr& e) { return e.op && e.op->op_kind == MATOP_INVERT; }
+static inline bool isSolve(const MatExpr& e) { return e.op && e.op->op_kind == MATOP_SOLVE; }
+static inline bool isGEMM(const MatExpr& e) { return e.op && e.op->op_kind == MATOP_GEMM; }
+static inline bool isMatProd(const MatExpr& e) { return isGEMM(e) && (!e.c.data || e.beta == 0); }
+static inline bool isInitializer(const MatExpr& e) { return e.op && e.op->op_kind == MATOP_INITIALIZER; }
 
-/////////////////////////////////////////////////////////////////////////////////////////////////////
-
-MatOp::MatOp() {}
+MatOp::MatOp(int _kind) : op_kind(_kind) {}
 MatOp::~MatOp() {}
 
 
@@ -327,38 +363,59 @@ void MatOp::add(const MatExpr& e1, const MatExpr& e2, MatExpr& res) const
 {
     CV_INSTRUMENT_REGION();
 
-    if( this == e2.op )
+    if (isMatProd(e1) || isMatProd(e2))
     {
-        double alpha = 1, beta = 1;
-        Scalar s;
-        Mat m1, m2;
-        if( isAddEx(e1) && (!e1.b.data || e1.beta == 0) )
+        bool i1 = isIdentity(e1), i2 = isIdentity(e2);
+        double alpha1 = i1 ? 1 : e1.alpha, alpha2 = i2 ? 1 : e2.alpha;
+        if (isMatProd(e1) && (i2 || isScaled(e2) || isT(e2)))
         {
-            m1 = e1.a;
-            alpha = e1.alpha;
-            s = e1.s;
+            res = MatExpr(e1.op, (e1.flags & ~cv::GEMM_3_T) | (isT(e2) ? cv::GEMM_3_T : 0),
+                          e1.a, e1.b, e2.a, alpha1, alpha2);
+            return;
         }
-        else
-            e1.op->assign(e1, m1);
+        if (isMatProd(e2) && (i1 || isScaled(e1) || isT(e1)))
+        {
+            res = MatExpr(e2.op, (e2.flags & ~cv::GEMM_3_T) | (isT(e1) ? cv::GEMM_3_T : 0),
+                          e2.a, e2.b, e1.a, alpha2, alpha1);
+            return;
+        }
+    }
 
-        if( isAddEx(e2) && (!e2.b.data || e2.beta == 0) )
-        {
-            m2 = e2.a;
-            beta = e2.alpha;
-            s += e2.s;
-        }
-        else
-            e2.op->assign(e2, m2);
-        MatOp_AddEx::makeExpr(res, m1, m2, alpha, beta, s);
+    double alpha = 1, beta = 1;
+    Scalar s;
+    Mat m1, m2;
+    if( isAddEx(e1) && (!e1.b.data || e1.beta == 0) )
+    {
+        m1 = e1.a;
+        alpha = e1.alpha;
+        s = e1.s;
     }
     else
-        e2.op->add(e1, e2, res);
+        e1.op->assign(e1, m1);
+
+    if( isAddEx(e2) && (!e2.b.data || e2.beta == 0) )
+    {
+        m2 = e2.a;
+        beta = e2.alpha;
+        s += e2.s;
+    }
+    else
+        e2.op->assign(e2, m2);
+    MatOp_AddEx::makeExpr(res, m1, m2, alpha, beta, s);
 }
 
 
 void MatOp::add(const MatExpr& expr1, const Scalar& s, MatExpr& res) const
 {
     CV_INSTRUMENT_REGION();
+
+    if (isAddEx(expr1))
+    {
+        res = expr1;
+        res.op = &g_MatOp_AddEx;
+        res.s += s;
+        return;
+    }
 
     Mat m1;
     expr1.op->assign(expr1, m1);
@@ -370,38 +427,61 @@ void MatOp::subtract(const MatExpr& e1, const MatExpr& e2, MatExpr& res) const
 {
     CV_INSTRUMENT_REGION();
 
-    if( this == e2.op )
+    if (isMatProd(e1) || isMatProd(e2))
     {
-        double alpha = 1, beta = -1;
-        Scalar s;
-        Mat m1, m2;
-        if( isAddEx(e1) && (!e1.b.data || e1.beta == 0) )
+        bool i1 = isIdentity(e1), i2 = isIdentity(e2);
+        double alpha1 = i1 ? 1 : e1.alpha, alpha2 = i2 ? 1 : e2.alpha;
+        if (isMatProd(e1) && (i2 || isScaled(e2) || isT(e2)))
         {
-            m1 = e1.a;
-            alpha = e1.alpha;
-            s = e1.s;
+            res = MatExpr(e1.op, (e1.flags & ~cv::GEMM_3_T) | (isT(e2) ? cv::GEMM_3_T : 0),
+                          e1.a, e1.b, e2.a, alpha1, -alpha2);
+            return;
         }
-        else
-            e1.op->assign(e1, m1);
+        if (isMatProd(e2) && (i1 || isScaled(e1) || isT(e1)))
+        {
+            res = MatExpr(e2.op, (e2.flags & ~cv::GEMM_3_T) | (isT(e1) ? cv::GEMM_3_T : 0),
+                          e2.a, e2.b, e1.a, -alpha2, alpha1);
+            return;
+        }
+    }
 
-        if( isAddEx(e2) && (!e2.b.data || e2.beta == 0) )
-        {
-            m2 = e2.a;
-            beta = -e2.alpha;
-            s -= e2.s;
-        }
-        else
-            e2.op->assign(e2, m2);
-        MatOp_AddEx::makeExpr(res, m1, m2, alpha, beta, s);
+    double alpha = 1, beta = -1;
+    Scalar s;
+    Mat m1, m2;
+    if( isAddEx(e1) && (!e1.b.data || e1.beta == 0) )
+    {
+        m1 = e1.a;
+        alpha = e1.alpha;
+        s = e1.s;
     }
     else
-        e2.op->subtract(e1, e2, res);
+        e1.op->assign(e1, m1);
+
+    if( isAddEx(e2) && (!e2.b.data || e2.beta == 0) )
+    {
+        m2 = e2.a;
+        beta = -e2.alpha;
+        s -= e2.s;
+    }
+    else
+        e2.op->assign(e2, m2);
+    MatOp_AddEx::makeExpr(res, m1, m2, alpha, beta, s);
 }
 
 
 void MatOp::subtract(const Scalar& s, const MatExpr& expr, MatExpr& res) const
 {
     CV_INSTRUMENT_REGION();
+
+    if (isAddEx(expr))
+    {
+        res = expr;
+        res.op = &g_MatOp_AddEx;
+        res.alpha = -res.alpha;
+        res.beta = -res.beta;
+        res.s = s - res.s;
+        return;
+    }
 
     Mat m;
     expr.op->assign(expr, m);
@@ -413,58 +493,92 @@ void MatOp::multiply(const MatExpr& e1, const MatExpr& e2, MatExpr& res, double 
 {
     CV_INSTRUMENT_REGION();
 
-    if( this == e2.op )
+    Mat m1, m2;
+
+    if( isReciprocal(e1) )
     {
-        Mat m1, m2;
-
-        if( isReciprocal(e1) )
+        if( isScaled(e2) )
         {
-            if( isScaled(e2) )
-            {
-                scale *= e2.alpha;
-                m2 = e2.a;
-            }
-            else
-                e2.op->assign(e2, m2);
-
-            MatOp_Bin::makeExpr(res, '/', m2, e1.a, scale/e1.alpha);
+            scale *= e2.alpha;
+            m2 = e2.a;
         }
         else
-        {
-            char op = '*';
-            if( isScaled(e1) )
-            {
-                m1 = e1.a;
-                scale *= e1.alpha;
-            }
-            else
-                e1.op->assign(e1, m1);
+            e2.op->assign(e2, m2);
 
-            if( isScaled(e2) )
-            {
-                m2 = e2.a;
-                scale *= e2.alpha;
-            }
-            else if( isReciprocal(e2) )
-            {
-                op = '/';
-                m2 = e2.a;
-                scale *= e2.alpha;
-            }
-            else
-                e2.op->assign(e2, m2);
-
-            MatOp_Bin::makeExpr(res, op, m1, m2, scale);
-        }
+        MatOp_Bin_T<'/'>::makeExpr(res, m2, e1.a, scale/e1.alpha);
     }
     else
-        e2.op->multiply(e1, e2, res, scale);
+    {
+        char op = '*';
+        if( isScaled(e1) )
+        {
+            m1 = e1.a;
+            scale *= e1.alpha;
+        }
+        else
+            e1.op->assign(e1, m1);
+
+        if( isScaled(e2) )
+        {
+            m2 = e2.a;
+            scale *= e2.alpha;
+        }
+        else if( isReciprocal(e2) )
+        {
+            op = '/';
+            m2 = e2.a;
+            scale *= e2.alpha;
+        }
+        else
+            e2.op->assign(e2, m2);
+
+        if (op == '*')
+            MatOp_Bin_T<'*'>::makeExpr(res, m1, m2, scale);
+        else
+            MatOp_Bin_T<'/'>::makeExpr(res, m1, m2, scale);
+    }
 }
 
 
 void MatOp::multiply(const MatExpr& expr, double s, MatExpr& res) const
 {
     CV_INSTRUMENT_REGION();
+
+    if (isAddEx(expr))
+    {
+        res = expr;
+        res.op = &g_MatOp_AddEx;
+        res.alpha *= s;
+        res.beta *= s;
+        res.s *= s;
+        return;
+    }
+    if (isBin(expr, '*') || isBin(expr, '/'))
+    {
+        res = expr;
+        res.alpha *= s;
+        return;
+    }
+    if (isGEMM(expr))
+    {
+        res = expr;
+        res.alpha *= s;
+        res.beta *= s;
+        return;
+    }
+    if (isT(expr))
+    {
+        res = expr;
+        res.op = &g_MatOp_T;
+        res.alpha *= s;
+        return;
+    }
+    if (isInitializer(expr))
+    {
+        res = expr;
+        res.alpha *= s;
+        return;
+    }
 
     Mat m;
     expr.op->assign(expr, m);
@@ -476,41 +590,40 @@ void MatOp::divide(const MatExpr& e1, const MatExpr& e2, MatExpr& res, double sc
 {
     CV_INSTRUMENT_REGION();
 
-    if( this == e2.op )
-    {
-        if( isReciprocal(e1) && isReciprocal(e2) )
-            MatOp_Bin::makeExpr(res, '/', e2.a, e1.a, e1.alpha/e2.alpha);
-        else
-        {
-            Mat m1, m2;
-            char op = '/';
-
-            if( isScaled(e1) )
-            {
-                m1 = e1.a;
-                scale *= e1.alpha;
-            }
-            else
-                e1.op->assign(e1, m1);
-
-            if( isScaled(e2) )
-            {
-                m2 = e2.a;
-                scale /= e2.alpha;
-            }
-            else if( isReciprocal(e2) )
-            {
-                m2 = e2.a;
-                scale /= e2.alpha;
-                op = '*';
-            }
-            else
-                e2.op->assign(e2, m2);
-            MatOp_Bin::makeExpr(res, op, m1, m2, scale);
-        }
-    }
+    if( isReciprocal(e1) && isReciprocal(e2) )
+        MatOp_Bin_T<'/'>::makeExpr(res, e2.a, e1.a, e1.alpha/e2.alpha);
     else
-        e2.op->divide(e1, e2, res, scale);
+    {
+        Mat m1, m2;
+        char op = '/';
+
+        if( isScaled(e1) )
+        {
+            m1 = e1.a;
+            scale *= e1.alpha;
+        }
+        else
+            e1.op->assign(e1, m1);
+
+        if( isScaled(e2) )
+        {
+            m2 = e2.a;
+            scale /= e2.alpha;
+        }
+        else if( isReciprocal(e2) )
+        {
+            m2 = e2.a;
+            scale /= e2.alpha;
+            op = '*';
+        }
+        else
+            e2.op->assign(e2, m2);
+
+        if (op == '*')
+            MatOp_Bin_T<'*'>::makeExpr(res, m1, m2, scale);
+        else
+            MatOp_Bin_T<'/'>::makeExpr(res, m1, m2, scale);
+    }
 }
 
 
@@ -518,9 +631,20 @@ void MatOp::divide(double s, const MatExpr& expr, MatExpr& res) const
 {
     CV_INSTRUMENT_REGION();
 
+    if (isAddEx(expr) && isScaled(expr))
+    {
+        MatOp_Bin_T<'/'>::makeExpr(res, expr.a, Mat(), s/expr.alpha);
+        return;
+    }
+    if (isReciprocal(expr))
+    {
+        MatOp_AddEx::makeExpr(res, expr.a, Mat(), s/expr.alpha, 0);
+        return;
+    }
+
     Mat m;
     expr.op->assign(expr, m);
-    MatOp_Bin::makeExpr(res, '/', m, Mat(), s);
+    MatOp_Bin_T<'/'>::makeExpr(res, m, Mat(), s);
 }
 
 
@@ -528,9 +652,23 @@ void MatOp::abs(const MatExpr& expr, MatExpr& res) const
 {
     CV_INSTRUMENT_REGION();
 
+    if (isAddEx(expr))
+    {
+        if ((!expr.b.data || expr.beta == 0) && fabs(expr.alpha) == 1)
+        {
+            MatOp_Bin_T<'a'>::makeExpr(res, expr.a, -expr.s*expr.alpha);
+            return;
+        }
+        if (expr.b.data && expr.alpha + expr.beta == 0 && expr.alpha*expr.beta == -1)
+        {
+            MatOp_Bin_T<'a'>::makeExpr(res, expr.a, expr.b);
+            return;
+        }
+    }
+
     Mat m;
     expr.op->assign(expr, m);
-    MatOp_Bin::makeExpr(res, 'a', m, Mat());
+    MatOp_Bin_T<'a'>::makeExpr(res, m, Mat());
 }
 
 
@@ -538,52 +676,79 @@ void MatOp::transpose(const MatExpr& expr, MatExpr& res) const
 {
     CV_INSTRUMENT_REGION();
 
+    if (isAddEx(expr) && isScaled(expr))
+    {
+        if (expr.alpha == 1)
+            MatOp_T_Unit::makeExpr(res, expr.a);
+        else
+            MatOp_T::makeExpr(res, expr.a, expr.alpha);
+        return;
+    }
+    if (isT(expr))
+    {
+        if (expr.alpha == 1)
+            MatOp_Identity::makeExpr(res, expr.a);
+        else
+            MatOp_AddEx::makeExpr(res, expr.a, Mat(), expr.alpha, 0);
+        return;
+    }
+    if (isGEMM(expr))
+    {
+        res = expr;
+        res.flags = (!(expr.flags & cv::GEMM_1_T) ? cv::GEMM_2_T : 0) |
+                    (!(expr.flags & cv::GEMM_2_T) ? cv::GEMM_1_T : 0) |
+                    (!(expr.flags & cv::GEMM_3_T) ? cv::GEMM_3_T : 0);
+        swap(res.a, res.b);
+        return;
+    }
+
     Mat m;
     expr.op->assign(expr, m);
-    MatOp_T::makeExpr(res, m, 1);
+    MatOp_T_Unit::makeExpr(res, m);
 }
 
 
 void MatOp::matmul(const MatExpr& e1, const MatExpr& e2, MatExpr& res) const
 {
-    if( this == e2.op )
+    if (isInv(e1) && isIdentity(e2))
     {
-        double scale = 1;
-        int flags = 0;
-        Mat m1, m2;
+        MatOp_Solve::makeExpr(res, e1.flags, e1.a, e2.a);
+        return;
+    }
 
-        if( isT(e1) )
-        {
-            flags = cv::GEMM_1_T;
-            scale = e1.alpha;
-            m1 = e1.a;
-        }
-        else if( isScaled(e1) )
-        {
-            scale = e1.alpha;
-            m1 = e1.a;
-        }
-        else
-            e1.op->assign(e1, m1);
+    double scale = 1;
+    int flags = 0;
+    Mat m1, m2;
 
-        if( isT(e2) )
-        {
-            flags |= cv::GEMM_2_T;
-            scale *= e2.alpha;
-            m2 = e2.a;
-        }
-        else if( isScaled(e2) )
-        {
-            scale *= e2.alpha;
-            m2 = e2.a;
-        }
-        else
-            e2.op->assign(e2, m2);
-
-        MatOp_GEMM::makeExpr(res, flags, m1, m2, scale);
+    if( isT(e1) )
+    {
+        flags = cv::GEMM_1_T;
+        scale = e1.alpha;
+        m1 = e1.a;
+    }
+    else if( isScaled(e1) )
+    {
+        scale = e1.alpha;
+        m1 = e1.a;
     }
     else
-        e2.op->matmul(e1, e2, res);
+        e1.op->assign(e1, m1);
+
+    if( isT(e2) )
+    {
+        flags |= cv::GEMM_2_T;
+        scale *= e2.alpha;
+        m2 = e2.a;
+    }
+    else if( isScaled(e2) )
+    {
+        scale *= e2.alpha;
+        m2 = e2.a;
+    }
+    else
+        e2.op->assign(e2, m2);
+
+    MatOp_GEMM::makeExpr(res, flags, m1, m2, scale);
 }
 
 
@@ -690,7 +855,7 @@ MatExpr operator + (const Mat& a, const Mat& b)
 {
     checkOperandsExist(a, b);
     MatExpr e;
-    MatOp_AddEx::makeExpr(e, a, b, 1, 1);
+    MatOp_Add::makeExpr(e, a, b);
     return e;
 }
 
@@ -750,7 +915,7 @@ MatExpr operator - (const Mat& a, const Mat& b)
 {
     checkOperandsExist(a, b);
     MatExpr e;
-    MatOp_AddEx::makeExpr(e, a, b, 1, -1);
+    MatOp_Sub::makeExpr(e, a, b);
     return e;
 }
 
@@ -886,7 +1051,7 @@ MatExpr operator / (const Mat& a, const Mat& b)
 {
     checkOperandsExist(a, b);
     MatExpr e;
-    MatOp_Bin::makeExpr(e, '/', a, b);
+    MatOp_Bin_T<'/'>::makeExpr(e, a, b);
     return e;
 }
 
@@ -902,7 +1067,7 @@ MatExpr operator / (double s, const Mat& a)
 {
     checkOperandsExist(a);
     MatExpr e;
-    MatOp_Bin::makeExpr(e, '/', a, Mat(), s);
+    MatOp_Bin_T<'/'>::makeExpr(e, a, Mat(), s);
     return e;
 }
 
@@ -1092,7 +1257,7 @@ MatExpr min(const Mat& a, const Mat& b)
 
     checkOperandsExist(a, b);
     MatExpr e;
-    MatOp_Bin::makeExpr(e, 'm', a, b);
+    MatOp_Bin_T<'m'>::makeExpr(e, a, b);
     return e;
 }
 
@@ -1102,7 +1267,7 @@ MatExpr min(const Mat& a, double s)
 
     checkOperandsExist(a);
     MatExpr e;
-    MatOp_Bin::makeExpr(e, 'n', a, s);
+    MatOp_Bin_T<'n'>::makeExpr(e, a, s);
     return e;
 }
 
@@ -1112,7 +1277,7 @@ MatExpr min(double s, const Mat& a)
 
     checkOperandsExist(a);
     MatExpr e;
-    MatOp_Bin::makeExpr(e, 'n', a, s);
+    MatOp_Bin_T<'n'>::makeExpr(e, a, s);
     return e;
 }
 
@@ -1122,7 +1287,7 @@ MatExpr max(const Mat& a, const Mat& b)
 
     checkOperandsExist(a, b);
     MatExpr e;
-    MatOp_Bin::makeExpr(e, 'M', a, b);
+    MatOp_Bin_T<'M'>::makeExpr(e, a, b);
     return e;
 }
 
@@ -1132,7 +1297,7 @@ MatExpr max(const Mat& a, double s)
 
     checkOperandsExist(a);
     MatExpr e;
-    MatOp_Bin::makeExpr(e, 'N', a, s);
+    MatOp_Bin_T<'N'>::makeExpr(e, a, s);
     return e;
 }
 
@@ -1142,7 +1307,7 @@ MatExpr max(double s, const Mat& a)
 
     checkOperandsExist(a);
     MatExpr e;
-    MatOp_Bin::makeExpr(e, 'N', a, s);
+    MatOp_Bin_T<'N'>::makeExpr(e, a, s);
     return e;
 }
 
@@ -1150,7 +1315,7 @@ MatExpr operator & (const Mat& a, const Mat& b)
 {
     checkOperandsExist(a, b);
     MatExpr e;
-    MatOp_Bin::makeExpr(e, '&', a, b);
+    MatOp_Bin_T<'&'>::makeExpr(e, a, b);
     return e;
 }
 
@@ -1158,7 +1323,7 @@ MatExpr operator & (const Mat& a, const Scalar& s)
 {
     checkOperandsExist(a);
     MatExpr e;
-    MatOp_Bin::makeExpr(e, '&', a, s);
+    MatOp_Bin_T<'&'>::makeExpr(e, a, s);
     return e;
 }
 
@@ -1166,7 +1331,7 @@ MatExpr operator & (const Scalar& s, const Mat& a)
 {
     checkOperandsExist(a);
     MatExpr e;
-    MatOp_Bin::makeExpr(e, '&', a, s);
+    MatOp_Bin_T<'&'>::makeExpr(e, a, s);
     return e;
 }
 
@@ -1174,7 +1339,7 @@ MatExpr operator | (const Mat& a, const Mat& b)
 {
     checkOperandsExist(a, b);
     MatExpr e;
-    MatOp_Bin::makeExpr(e, '|', a, b);
+    MatOp_Bin_T<'|'>::makeExpr(e, a, b);
     return e;
 }
 
@@ -1182,7 +1347,7 @@ MatExpr operator | (const Mat& a, const Scalar& s)
 {
     checkOperandsExist(a);
     MatExpr e;
-    MatOp_Bin::makeExpr(e, '|', a, s);
+    MatOp_Bin_T<'|'>::makeExpr(e, a, s);
     return e;
 }
 
@@ -1190,7 +1355,7 @@ MatExpr operator | (const Scalar& s, const Mat& a)
 {
     checkOperandsExist(a);
     MatExpr e;
-    MatOp_Bin::makeExpr(e, '|', a, s);
+    MatOp_Bin_T<'|'>::makeExpr(e, a, s);
     return e;
 }
 
@@ -1198,7 +1363,7 @@ MatExpr operator ^ (const Mat& a, const Mat& b)
 {
     checkOperandsExist(a, b);
     MatExpr e;
-    MatOp_Bin::makeExpr(e, '^', a, b);
+    MatOp_Bin_T<'^'>::makeExpr(e, a, b);
     return e;
 }
 
@@ -1206,7 +1371,7 @@ MatExpr operator ^ (const Mat& a, const Scalar& s)
 {
     checkOperandsExist(a);
     MatExpr e;
-    MatOp_Bin::makeExpr(e, '^', a, s);
+    MatOp_Bin_T<'^'>::makeExpr(e, a, s);
     return e;
 }
 
@@ -1214,7 +1379,7 @@ MatExpr operator ^ (const Scalar& s, const Mat& a)
 {
     checkOperandsExist(a);
     MatExpr e;
-    MatOp_Bin::makeExpr(e, '^', a, s);
+    MatOp_Bin_T<'^'>::makeExpr(e, a, s);
     return e;
 }
 
@@ -1222,7 +1387,7 @@ MatExpr operator ~(const Mat& a)
 {
     checkOperandsExist(a);
     MatExpr e;
-    MatOp_Bin::makeExpr(e, '~', a, Scalar());
+    MatOp_Bin_T<'~'>::makeExpr(e, a, Scalar());
     return e;
 }
 
@@ -1232,7 +1397,7 @@ MatExpr abs(const Mat& a)
 
     checkOperandsExist(a);
     MatExpr e;
-    MatOp_Bin::makeExpr(e, 'a', a, Scalar());
+    MatOp_Bin_T<'a'>::makeExpr(e, a, Scalar());
     return e;
 }
 
@@ -1350,152 +1515,12 @@ void MatOp_AddEx::assign(const MatExpr& e, Mat& m, int _type) const
 }
 
 
-void MatOp_AddEx::add(const MatExpr& e, const Scalar& s, MatExpr& res) const
-{
-    CV_INSTRUMENT_REGION();
-
-    res = e;
-    res.s += s;
-}
-
-
-void MatOp_AddEx::subtract(const Scalar& s, const MatExpr& e, MatExpr& res) const
-{
-    CV_INSTRUMENT_REGION();
-
-    res = e;
-    res.alpha = -res.alpha;
-    res.beta = -res.beta;
-    res.s = s - res.s;
-}
-
-void MatOp_AddEx::multiply(const MatExpr& e, double s, MatExpr& res) const
-{
-    CV_INSTRUMENT_REGION();
-
-    res = e;
-    res.alpha *= s;
-    res.beta *= s;
-    res.s *= s;
-}
-
-void MatOp_AddEx::divide(double s, const MatExpr& e, MatExpr& res) const
-{
-    CV_INSTRUMENT_REGION();
-
-    if( isScaled(e) )
-        MatOp_Bin::makeExpr(res, '/', e.a, Mat(), s/e.alpha);
-    else
-        MatOp::divide(s, e, res);
-}
-
-
-void MatOp_AddEx::transpose(const MatExpr& e, MatExpr& res) const
-{
-    CV_INSTRUMENT_REGION();
-
-    if( isScaled(e) )
-        MatOp_T::makeExpr(res, e.a, e.alpha);
-    else
-        MatOp::transpose(e, res);
-}
-
-void MatOp_AddEx::abs(const MatExpr& e, MatExpr& res) const
-{
-    CV_INSTRUMENT_REGION();
-
-    if( (!e.b.data || e.beta == 0) && fabs(e.alpha) == 1 )
-        MatOp_Bin::makeExpr(res, 'a', e.a, -e.s*e.alpha);
-    else if( e.b.data && e.alpha + e.beta == 0 && e.alpha*e.beta == -1 )
-        MatOp_Bin::makeExpr(res, 'a', e.a, e.b);
-    else
-        MatOp::abs(e, res);
-}
-
 inline void MatOp_AddEx::makeExpr(MatExpr& res, const Mat& a, const Mat& b, double alpha, double beta, const Scalar& s)
 {
     res = MatExpr(&g_MatOp_AddEx, 0, a, b, Mat(), alpha, beta, s);
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-
-void MatOp_Bin::assign(const MatExpr& e, Mat& m, int _type) const
-{
-    Mat temp, &dst = _type == -1 || e.a.type() == _type ? m : temp;
-
-    if( e.flags == '*' )
-        cv::multiply(e.a, e.b, dst, e.alpha);
-    else if( e.flags == '/' && e.b.data )
-        cv::divide(e.a, e.b, dst, e.alpha);
-    else if( e.flags == '/' && !e.b.data )
-        cv::divide(e.alpha, e.a, dst );
-    else if( e.flags == '&' && e.b.data )
-        bitwise_and(e.a, e.b, dst);
-    else if( e.flags == '&' && !e.b.data )
-        bitwise_and(e.a, e.s, dst);
-    else if( e.flags == '|' && e.b.data )
-        bitwise_or(e.a, e.b, dst);
-    else if( e.flags == '|' && !e.b.data )
-        bitwise_or(e.a, e.s, dst);
-    else if( e.flags == '^' && e.b.data )
-        bitwise_xor(e.a, e.b, dst);
-    else if( e.flags == '^' && !e.b.data )
-        bitwise_xor(e.a, e.s, dst);
-    else if( e.flags == '~' && !e.b.data )
-        bitwise_not(e.a, dst);
-    else if( e.flags == 'm' )
-        cv::min(e.a, e.b, dst);
-    else if( e.flags == 'n' )
-        cv::min(e.a, e.s[0], dst);
-    else if( e.flags == 'M' )
-        cv::max(e.a, e.b, dst);
-    else if( e.flags == 'N' )
-        cv::max(e.a, e.s[0], dst);
-    else if( e.flags == 'a' && e.b.data )
-        cv::absdiff(e.a, e.b, dst);
-    else if( e.flags == 'a' && !e.b.data )
-        cv::absdiff(e.a, e.s, dst);
-    else
-        CV_Error(cv::Error::StsError, "Unknown operation");
-
-    if( dst.data != m.data )
-        dst.convertTo(m, _type);
-}
-
-void MatOp_Bin::multiply(const MatExpr& e, double s, MatExpr& res) const
-{
-    CV_INSTRUMENT_REGION();
-
-    if( e.flags == '*' || e.flags == '/' )
-    {
-        res = e;
-        res.alpha *= s;
-    }
-    else
-        MatOp::multiply(e, s, res);
-}
-
-void MatOp_Bin::divide(double s, const MatExpr& e, MatExpr& res) const
-{
-    CV_INSTRUMENT_REGION();
-
-    if( e.flags == '/' && (!e.b.data || e.beta == 0) )
-        MatOp_AddEx::makeExpr(res, e.a, Mat(), s/e.alpha, 0);
-    else
-        MatOp::divide(s, e, res);
-}
-
-inline void MatOp_Bin::makeExpr(MatExpr& res, char op, const Mat& a, const Mat& b, double scale)
-{
-    res = MatExpr(&g_MatOp_Bin, op, a, b, Mat(), scale, b.data ? 1 : 0);
-}
-
-inline void MatOp_Bin::makeExpr(MatExpr& res, char op, const Mat& a, const Scalar& s)
-{
-    res = MatExpr(&g_MatOp_Bin, op, a, Mat(), Mat(), 1, 0, s);
-}
-
-///////////////////////////////////////////////////////////////////////////////////////////////////////
 
 void MatOp_Cmp::assign(const MatExpr& e, Mat& m, int _type) const
 {
@@ -1532,24 +1557,6 @@ void MatOp_T::assign(const MatExpr& e, Mat& m, int _type) const
         dst.convertTo(m, _type, e.alpha);
 }
 
-void MatOp_T::multiply(const MatExpr& e, double s, MatExpr& res) const
-{
-    CV_INSTRUMENT_REGION();
-
-    res = e;
-    res.alpha *= s;
-}
-
-void MatOp_T::transpose(const MatExpr& e, MatExpr& res) const
-{
-    CV_INSTRUMENT_REGION();
-
-    if( e.alpha == 1 )
-        MatOp_Identity::makeExpr(res, e.a);
-    else
-        MatOp_AddEx::makeExpr(res, e.a, Mat(), e.alpha, 0);
-}
-
 inline void MatOp_T::makeExpr(MatExpr& res, const Mat& a, double alpha)
 {
     res = MatExpr(&g_MatOp_T, 0, a, Mat(), Mat(), alpha, 0);
@@ -1564,64 +1571,6 @@ void MatOp_GEMM::assign(const MatExpr& e, Mat& m, int _type) const
     cv::gemm(e.a, e.b, e.alpha, e.c, e.beta, dst, e.flags);
     if( dst.data != m.data )
         dst.convertTo(m, _type);
-}
-
-void MatOp_GEMM::add(const MatExpr& e1, const MatExpr& e2, MatExpr& res) const
-{
-    CV_INSTRUMENT_REGION();
-
-    bool i1 = isIdentity(e1), i2 = isIdentity(e2);
-    double alpha1 = i1 ? 1 : e1.alpha, alpha2 = i2 ? 1 : e2.alpha;
-
-    if( isMatProd(e1) && (i2 || isScaled(e2) || isT(e2)) )
-        MatOp_GEMM::makeExpr(res, (e1.flags & ~cv::GEMM_3_T)|(isT(e2) ? cv::GEMM_3_T : 0),
-                             e1.a, e1.b, alpha1, e2.a, alpha2);
-    else if( isMatProd(e2) && (i1 || isScaled(e1) || isT(e1)) )
-        MatOp_GEMM::makeExpr(res, (e2.flags & ~cv::GEMM_3_T)|(isT(e1) ? cv::GEMM_3_T : 0),
-                             e2.a, e2.b, alpha2, e1.a, alpha1);
-    else if( this == e2.op )
-        MatOp::add(e1, e2, res);
-    else
-        e2.op->add(e1, e2, res);
-}
-
-void MatOp_GEMM::subtract(const MatExpr& e1, const MatExpr& e2, MatExpr& res) const
-{
-    CV_INSTRUMENT_REGION();
-
-    bool i1 = isIdentity(e1), i2 = isIdentity(e2);
-    double alpha1 = i1 ? 1 : e1.alpha, alpha2 = i2 ? 1 : e2.alpha;
-
-    if( isMatProd(e1) && (i2 || isScaled(e2) || isT(e2)) )
-        MatOp_GEMM::makeExpr(res, (e1.flags & ~cv::GEMM_3_T)|(isT(e2) ? cv::GEMM_3_T : 0),
-                             e1.a, e1.b, alpha1, e2.a, -alpha2);
-    else if( isMatProd(e2) && (i1 || isScaled(e1) || isT(e1)) )
-        MatOp_GEMM::makeExpr(res, (e2.flags & ~cv::GEMM_3_T)|(isT(e1) ? cv::GEMM_3_T : 0),
-                            e2.a, e2.b, -alpha2, e1.a, alpha1);
-    else if( this == e2.op )
-        MatOp::subtract(e1, e2, res);
-    else
-        e2.op->subtract(e1, e2, res);
-}
-
-void MatOp_GEMM::multiply(const MatExpr& e, double s, MatExpr& res) const
-{
-    CV_INSTRUMENT_REGION();
-
-    res = e;
-    res.alpha *= s;
-    res.beta *= s;
-}
-
-void MatOp_GEMM::transpose(const MatExpr& e, MatExpr& res) const
-{
-    CV_INSTRUMENT_REGION();
-
-    res = e;
-    res.flags = (!(e.flags & cv::GEMM_1_T) ? cv::GEMM_2_T : 0) |
-                (!(e.flags & cv::GEMM_2_T) ? cv::GEMM_1_T : 0) |
-                (!(e.flags & cv::GEMM_3_T) ? cv::GEMM_3_T : 0);
-    swap(res.a, res.b);
 }
 
 inline void MatOp_GEMM::makeExpr(MatExpr& res, int flags, const Mat& a, const Mat& b,
@@ -1639,16 +1588,6 @@ void MatOp_Invert::assign(const MatExpr& e, Mat& m, int _type) const
     cv::invert(e.a, dst, e.flags);
     if( dst.data != m.data )
         dst.convertTo(m, _type);
-}
-
-void MatOp_Invert::matmul(const MatExpr& e1, const MatExpr& e2, MatExpr& res) const
-{
-    if( isInv(e1) && isIdentity(e2) )
-        MatOp_Solve::makeExpr(res, e1.flags, e1.a, e2.a);
-    else if( this == e2.op )
-        MatOp::matmul(e1, e2, res);
-    else
-        e2.op->matmul(e1, e2, res);
 }
 
 inline void MatOp_Invert::makeExpr(MatExpr& res, int method, const Mat& m)
@@ -1691,14 +1630,6 @@ void MatOp_Initializer::assign(const MatExpr& e, Mat& m, int _type) const
         CV_Error(cv::Error::StsError, "Invalid matrix initializer type");
 }
 
-void MatOp_Initializer::multiply(const MatExpr& e, double s, MatExpr& res) const
-{
-    CV_INSTRUMENT_REGION();
-
-    res = e;
-    res.alpha *= s;
-}
-
 inline void MatOp_Initializer::makeExpr(MatExpr& res, int method, Size sz, int type, double alpha)
 {
     res = MatExpr(getGlobalMatOpInitializer(), method, Mat(sz, type, (void*)(size_t)0xEEEEEEEE), Mat(), Mat(), alpha, 0);
@@ -1717,7 +1648,7 @@ MatExpr Mat::t() const
 
     checkOperandsExist(*this);
     MatExpr e;
-    MatOp_T::makeExpr(e, *this);
+    MatOp_T_Unit::makeExpr(e, *this);
     return e;
 }
 
@@ -1744,7 +1675,7 @@ MatExpr Mat::mul(InputArray m, double scale) const
         b = b.clone();
 
     MatExpr e;
-    MatOp_Bin::makeExpr(e, '*', *this, b, scale);
+    MatOp_Bin_T<'*'>::makeExpr(e, *this, b, scale);
     return e;
 }
 

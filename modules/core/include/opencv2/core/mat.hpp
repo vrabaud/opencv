@@ -3984,7 +3984,8 @@ inline void broadcastOp(const Mat* const* arrays, int narrays,
 class CV_EXPORTS MatOp
 {
 public:
-    MatOp();
+    int op_kind;
+    explicit MatOp(int _kind = 0);
     virtual ~MatOp();
 
     virtual bool elementWise(const MatExpr& expr) const;
@@ -3992,31 +3993,31 @@ public:
     virtual void roi(const MatExpr& expr, const Range& rowRange,
                      const Range& colRange, MatExpr& res) const;
     virtual void diag(const MatExpr& expr, int d, MatExpr& res) const;
-    virtual void augAssignAdd(const MatExpr& expr, Mat& m) const;
-    virtual void augAssignSubtract(const MatExpr& expr, Mat& m) const;
-    virtual void augAssignMultiply(const MatExpr& expr, Mat& m) const;
-    virtual void augAssignDivide(const MatExpr& expr, Mat& m) const;
-    virtual void augAssignAnd(const MatExpr& expr, Mat& m) const;
-    virtual void augAssignOr(const MatExpr& expr, Mat& m) const;
-    virtual void augAssignXor(const MatExpr& expr, Mat& m) const;
+    void augAssignAdd(const MatExpr& expr, Mat& m) const;
+    void augAssignSubtract(const MatExpr& expr, Mat& m) const;
+    void augAssignMultiply(const MatExpr& expr, Mat& m) const;
+    void augAssignDivide(const MatExpr& expr, Mat& m) const;
+    void augAssignAnd(const MatExpr& expr, Mat& m) const;
+    void augAssignOr(const MatExpr& expr, Mat& m) const;
+    void augAssignXor(const MatExpr& expr, Mat& m) const;
 
-    virtual void add(const MatExpr& expr1, const MatExpr& expr2, MatExpr& res) const;
-    virtual void add(const MatExpr& expr1, const Scalar& s, MatExpr& res) const;
+    void add(const MatExpr& expr1, const MatExpr& expr2, MatExpr& res) const;
+    void add(const MatExpr& expr1, const Scalar& s, MatExpr& res) const;
 
-    virtual void subtract(const MatExpr& expr1, const MatExpr& expr2, MatExpr& res) const;
-    virtual void subtract(const Scalar& s, const MatExpr& expr, MatExpr& res) const;
+    void subtract(const MatExpr& expr1, const MatExpr& expr2, MatExpr& res) const;
+    void subtract(const Scalar& s, const MatExpr& expr, MatExpr& res) const;
 
-    virtual void multiply(const MatExpr& expr1, const MatExpr& expr2, MatExpr& res, double scale=1) const;
-    virtual void multiply(const MatExpr& expr1, double s, MatExpr& res) const;
+    void multiply(const MatExpr& expr1, const MatExpr& expr2, MatExpr& res, double scale=1) const;
+    void multiply(const MatExpr& expr1, double s, MatExpr& res) const;
 
-    virtual void divide(const MatExpr& expr1, const MatExpr& expr2, MatExpr& res, double scale=1) const;
-    virtual void divide(double s, const MatExpr& expr, MatExpr& res) const;
+    void divide(const MatExpr& expr1, const MatExpr& expr2, MatExpr& res, double scale=1) const;
+    void divide(double s, const MatExpr& expr, MatExpr& res) const;
 
-    virtual void abs(const MatExpr& expr, MatExpr& res) const;
+    void abs(const MatExpr& expr, MatExpr& res) const;
 
-    virtual void transpose(const MatExpr& expr, MatExpr& res) const;
-    virtual void matmul(const MatExpr& expr1, const MatExpr& expr2, MatExpr& res) const;
-    virtual void invert(const MatExpr& expr, int method, MatExpr& res) const;
+    void transpose(const MatExpr& expr, MatExpr& res) const;
+    void matmul(const MatExpr& expr1, const MatExpr& expr2, MatExpr& res) const;
+    void invert(const MatExpr& expr, int method, MatExpr& res) const;
 
     virtual Size size(const MatExpr& expr) const;
     virtual int type(const MatExpr& expr) const;
