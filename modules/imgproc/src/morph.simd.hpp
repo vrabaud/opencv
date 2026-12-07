@@ -42,6 +42,7 @@
 
 #include "precomp.hpp"
 #include <limits.h>
+#include <type_traits>
 #include "opencv2/core/hal/intrin.hpp"
 #include "filter.hpp"
 
@@ -710,6 +711,67 @@ template<class Op, class VecOp> struct MorphFilter : public BaseFilter
     VecOp vecOp;
 };
 
+// Bundles the per-depth SIMD functors (row, column, and general 2D kernel for erode/dilate)
+// shared across getMorphologyRowFilter, getMorphologyColumnFilter, and getMorphologyFilter.
+template <int D> struct MorphDepthTraits;
+template <> struct MorphDepthTraits<CV_8U> {
+    using ErodeRowVec = ErodeRowVec8u;
+    using DilateRowVec = DilateRowVec8u;
+    using ErodeColVec = ErodeColumnVec8u;
+    using DilateColVec = DilateColumnVec8u;
+    using ErodeVec = ErodeVec8u;
+    using DilateVec = DilateVec8u;
+};
+template <> struct MorphDepthTraits<CV_16U> {
+    using ErodeRowVec = ErodeRowVec16u;
+    using DilateRowVec = DilateRowVec16u;
+    using ErodeColVec = ErodeColumnVec16u;
+    using DilateColVec = DilateColumnVec16u;
+    using ErodeVec = ErodeVec16u;
+    using DilateVec = DilateVec16u;
+};
+template <> struct MorphDepthTraits<CV_16S> {
+    using ErodeRowVec = ErodeRowVec16s;
+    using DilateRowVec = DilateRowVec16s;
+    using ErodeColVec = ErodeColumnVec16s;
+    using DilateColVec = DilateColumnVec16s;
+    using ErodeVec = ErodeVec16s;
+    using DilateVec = DilateVec16s;
+};
+template <> struct MorphDepthTraits<CV_32F> {
+    using ErodeRowVec = ErodeRowVec32f;
+    using DilateRowVec = DilateRowVec32f;
+    using ErodeColVec = ErodeColumnVec32f;
+    using DilateColVec = DilateColumnVec32f;
+    using ErodeVec = ErodeVec32f;
+    using DilateVec = DilateVec32f;
+};
+template <> struct MorphDepthTraits<CV_64F> {
+    using ErodeRowVec = ErodeRowVec64f;
+    using DilateRowVec = DilateRowVec64f;
+    using ErodeColVec = ErodeColumnVec64f;
+    using DilateColVec = DilateColumnVec64f;
+    using ErodeVec = ErodeVec64f;
+    using DilateVec = DilateVec64f;
+};
+
+// Dispatch a supported matrix depth to fn(integral_constant<int, D>).
+// CV_Bool shares the CV_8U path since min/max on 0/1 bytes matches logical AND/OR.
+template <typename Ret, typename Fn>
+static CV_ALWAYS_INLINE Ret dispatchMorphDepth(int type, Fn&& fn)
+{
+    switch (CV_MAT_DEPTH(type)) {
+    case CV_8U:
+    case CV_Bool: return fn(std::integral_constant<int, CV_8U>{});
+    case CV_16U:  return fn(std::integral_constant<int, CV_16U>{});
+    case CV_16S:  return fn(std::integral_constant<int, CV_16S>{});
+    case CV_32F:  return fn(std::integral_constant<int, CV_32F>{});
+    case CV_64F:  return fn(std::integral_constant<int, CV_64F>{});
+    default:
+        CV_Error_( cv::Error::StsNotImplemented, ("Unsupported data type (=%d)", type));
+    }
+}
+
 } // namespace anon
 
 /////////////////////////////////// External Interface /////////////////////////////////////
@@ -718,133 +780,50 @@ Ptr<BaseRowFilter> getMorphologyRowFilter(int op, int type, int ksize, int ancho
 {
     CV_INSTRUMENT_REGION();
 
-    int depth = CV_MAT_DEPTH(type);
     if( anchor < 0 )
         anchor = ksize/2;
     CV_Assert( op == MORPH_ERODE || op == MORPH_DILATE );
-    if( op == MORPH_ERODE )
-    {
-        if( depth == CV_8U || depth == CV_Bool )
-            return makePtr<MorphRowFilter<MinOp<uchar>,
-                                      ErodeRowVec8u> >(ksize, anchor);
-        if( depth == CV_16U )
-            return makePtr<MorphRowFilter<MinOp<ushort>,
-                                      ErodeRowVec16u> >(ksize, anchor);
-        if( depth == CV_16S )
-            return makePtr<MorphRowFilter<MinOp<short>,
-                                      ErodeRowVec16s> >(ksize, anchor);
-        if( depth == CV_32F )
-            return makePtr<MorphRowFilter<MinOp<float>,
-                                      ErodeRowVec32f> >(ksize, anchor);
-        if( depth == CV_64F )
-            return makePtr<MorphRowFilter<MinOp<double>,
-                                      ErodeRowVec64f> >(ksize, anchor);
-    }
-    else
-    {
-        if( depth == CV_8U || depth == CV_Bool )
-            return makePtr<MorphRowFilter<MaxOp<uchar>,
-                                      DilateRowVec8u> >(ksize, anchor);
-        if( depth == CV_16U )
-            return makePtr<MorphRowFilter<MaxOp<ushort>,
-                                      DilateRowVec16u> >(ksize, anchor);
-        if( depth == CV_16S )
-            return makePtr<MorphRowFilter<MaxOp<short>,
-                                      DilateRowVec16s> >(ksize, anchor);
-        if( depth == CV_32F )
-            return makePtr<MorphRowFilter<MaxOp<float>,
-                                      DilateRowVec32f> >(ksize, anchor);
-        if( depth == CV_64F )
-            return makePtr<MorphRowFilter<MaxOp<double>,
-                                      DilateRowVec64f> >(ksize, anchor);
-    }
-
-    CV_Error_( cv::Error::StsNotImplemented, ("Unsupported data type (=%d)", type));
+    return dispatchMorphDepth<Ptr<BaseRowFilter>>(type, [&](auto d_tag) CV_LAMBDA_ALWAYS_INLINE -> Ptr<BaseRowFilter> {
+        constexpr int D = decltype(d_tag)::value;
+        using Traits = MorphDepthTraits<D>;
+        using T = traits::DepthToType_t<D>;
+        if( op == MORPH_ERODE )
+            return makePtr<MorphRowFilter<MinOp<T>, typename Traits::ErodeRowVec>>(ksize, anchor);
+        return makePtr<MorphRowFilter<MaxOp<T>, typename Traits::DilateRowVec>>(ksize, anchor);
+    });
 }
 
 Ptr<BaseColumnFilter> getMorphologyColumnFilter(int op, int type, int ksize, int anchor)
 {
     CV_INSTRUMENT_REGION();
 
-    int depth = CV_MAT_DEPTH(type);
     if( anchor < 0 )
         anchor = ksize/2;
     CV_Assert( op == MORPH_ERODE || op == MORPH_DILATE );
-    if( op == MORPH_ERODE )
-    {
-        if( depth == CV_8U || depth == CV_Bool )
-            return makePtr<MorphColumnFilter<MinOp<uchar>,
-                                         ErodeColumnVec8u> >(ksize, anchor);
-        if( depth == CV_16U )
-            return makePtr<MorphColumnFilter<MinOp<ushort>,
-                                         ErodeColumnVec16u> >(ksize, anchor);
-        if( depth == CV_16S )
-            return makePtr<MorphColumnFilter<MinOp<short>,
-                                         ErodeColumnVec16s> >(ksize, anchor);
-        if( depth == CV_32F )
-            return makePtr<MorphColumnFilter<MinOp<float>,
-                                         ErodeColumnVec32f> >(ksize, anchor);
-        if( depth == CV_64F )
-            return makePtr<MorphColumnFilter<MinOp<double>,
-                                         ErodeColumnVec64f> >(ksize, anchor);
-    }
-    else
-    {
-        if( depth == CV_8U || depth == CV_Bool )
-            return makePtr<MorphColumnFilter<MaxOp<uchar>,
-                                         DilateColumnVec8u> >(ksize, anchor);
-        if( depth == CV_16U )
-            return makePtr<MorphColumnFilter<MaxOp<ushort>,
-                                         DilateColumnVec16u> >(ksize, anchor);
-        if( depth == CV_16S )
-            return makePtr<MorphColumnFilter<MaxOp<short>,
-                                         DilateColumnVec16s> >(ksize, anchor);
-        if( depth == CV_32F )
-            return makePtr<MorphColumnFilter<MaxOp<float>,
-                                         DilateColumnVec32f> >(ksize, anchor);
-        if( depth == CV_64F )
-            return makePtr<MorphColumnFilter<MaxOp<double>,
-                                         DilateColumnVec64f> >(ksize, anchor);
-    }
-
-    CV_Error_( cv::Error::StsNotImplemented, ("Unsupported data type (=%d)", type));
+    return dispatchMorphDepth<Ptr<BaseColumnFilter>>(type, [&](auto d_tag) CV_LAMBDA_ALWAYS_INLINE -> Ptr<BaseColumnFilter> {
+        constexpr int D = decltype(d_tag)::value;
+        using Traits = MorphDepthTraits<D>;
+        using T = traits::DepthToType_t<D>;
+        if( op == MORPH_ERODE )
+            return makePtr<MorphColumnFilter<MinOp<T>, typename Traits::ErodeColVec>>(ksize, anchor);
+        return makePtr<MorphColumnFilter<MaxOp<T>, typename Traits::DilateColVec>>(ksize, anchor);
+    });
 }
 
 Ptr<BaseFilter> getMorphologyFilter(int op, int type, const Mat& kernel, Point anchor)
 {
     CV_INSTRUMENT_REGION();
 
-    int depth = CV_MAT_DEPTH(type);
     anchor = normalizeAnchor(anchor, kernel.size());
     CV_Assert( op == MORPH_ERODE || op == MORPH_DILATE );
-    if( op == MORPH_ERODE )
-    {
-        if( depth == CV_8U || depth == CV_Bool )
-            return makePtr<MorphFilter<MinOp<uchar>, ErodeVec8u> >(kernel, anchor);
-        if( depth == CV_16U )
-            return makePtr<MorphFilter<MinOp<ushort>, ErodeVec16u> >(kernel, anchor);
-        if( depth == CV_16S )
-            return makePtr<MorphFilter<MinOp<short>, ErodeVec16s> >(kernel, anchor);
-        if( depth == CV_32F )
-            return makePtr<MorphFilter<MinOp<float>, ErodeVec32f> >(kernel, anchor);
-        if( depth == CV_64F )
-            return makePtr<MorphFilter<MinOp<double>, ErodeVec64f> >(kernel, anchor);
-    }
-    else
-    {
-        if( depth == CV_8U || depth == CV_Bool )
-            return makePtr<MorphFilter<MaxOp<uchar>, DilateVec8u> >(kernel, anchor);
-        if( depth == CV_16U )
-            return makePtr<MorphFilter<MaxOp<ushort>, DilateVec16u> >(kernel, anchor);
-        if( depth == CV_16S )
-            return makePtr<MorphFilter<MaxOp<short>, DilateVec16s> >(kernel, anchor);
-        if( depth == CV_32F )
-            return makePtr<MorphFilter<MaxOp<float>, DilateVec32f> >(kernel, anchor);
-        if( depth == CV_64F )
-            return makePtr<MorphFilter<MaxOp<double>, DilateVec64f> >(kernel, anchor);
-    }
-
-    CV_Error_( cv::Error::StsNotImplemented, ("Unsupported data type (=%d)", type));
+    return dispatchMorphDepth<Ptr<BaseFilter>>(type, [&](auto d_tag) CV_LAMBDA_ALWAYS_INLINE -> Ptr<BaseFilter> {
+        constexpr int D = decltype(d_tag)::value;
+        using Traits = MorphDepthTraits<D>;
+        using T = traits::DepthToType_t<D>;
+        if( op == MORPH_ERODE )
+            return makePtr<MorphFilter<MinOp<T>, typename Traits::ErodeVec>>(kernel, anchor);
+        return makePtr<MorphFilter<MaxOp<T>, typename Traits::DilateVec>>(kernel, anchor);
+    });
 }
 
 #endif

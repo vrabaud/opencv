@@ -26,6 +26,7 @@
 #include <cmath>
 #include <cstring>
 #include <type_traits>
+#include <utility>
 
 namespace cv {
 
@@ -1088,323 +1089,259 @@ static int vecBinaryKernel(const void* src0_, size_t s0y, size_t s0x,
 // OP_ADD
 // ===========================================================================
 
+// Per-depth SIMD/scalar traits and compile-time depth visitor shared by all
+// element-wise dispatchers below (avoids duplicating per-depth switch ladders
+// and #if CV_SIMD_16F / CV_SIMD_64F / EW_HAVE_MULSAT32 guards across ops).
+using ArithmDepthSeq = std::integer_sequence<
+    int, CV_8U, CV_8S, CV_16U, CV_16S, CV_32U, CV_32S,
+    CV_64U, CV_64S, CV_16F, CV_16BF, CV_32F, CV_64F>;
+using FloatDepthSeq = std::integer_sequence<int, CV_16F, CV_16BF, CV_32F, CV_64F>;
+
+// Lift a runtime depth T into a compile-time integral_constant<int, D> by
+// folding over Seq and invoking fn once for the matching depth (no-op otherwise).
+template<typename Fn, int... Ds>
+static CV_ALWAYS_INLINE void visitDepth_(int T, std::integer_sequence<int, Ds...>, Fn&& fn)
+{
+    (void)((T == Ds ? (fn(std::integral_constant<int, Ds>{}), true) : false) || ...);
+}
+
+template<typename Seq = ArithmDepthSeq, typename Fn>
+static CV_ALWAYS_INLINE void visitDepth(int T, Fn&& fn)
+{
+    visitDepth_(T, Seq{}, static_cast<Fn&&>(fn));
+}
+
+template<int D> struct EwDepthTraits;
+
+// Traits for depths with a native SIMD path:
+//  - vec / cmp_uvec: SIMD work register and matching unsigned comparison mask type;
+//  - wt / st: scalar work type and scalar-broadcast parameter type;
+//  - float_wide: true if float-domain ops (mul/div/addWeighted) require double precision;
+//  - unsigned_depth: same-width unsigned depth for signed ints (used by absdiff), else -1;
+//  - mul_fast_vec: register for the scale==1 saturating integer multiply fast path, or void.
+template<int D_, typename Vec_, typename CmpUvec_, typename Wt_, typename St_,
+         bool FloatWide_, int UnsignedDepth_ = -1, typename MulFastVec_ = void>
+struct EwVecDepthTraits {
+    using type = traits::DepthToType_t<D_>;
+    using vec = Vec_;
+    using cmp_uvec = CmpUvec_;
+    using wt = Wt_;
+    using st = St_;
+    using mul_fast_vec = MulFastVec_;
+    static constexpr bool has_vec = true;
+    static constexpr bool float_wide = FloatWide_;
+    static constexpr int unsigned_depth = UnsignedDepth_;
+    template<typename Dst, class Op>
+    static constexpr KernelFunc nativeKernel() { return &vecBinaryKernel<type, Dst, vec, wt, Op, st>; }
+};
+
+// Traits for scalar-only depths (64-bit integers, and CV_64F when 64-bit float SIMD is absent).
+template<int D_, typename Wt_, int UnsignedDepth_ = -1>
+struct EwScalarDepthTraits {
+    using type = traits::DepthToType_t<D_>;
+    using wt = Wt_;
+    using mul_fast_vec = void;
+    static constexpr bool has_vec = false;
+    static constexpr bool float_wide = true;
+    static constexpr int unsigned_depth = UnsignedDepth_;
+    template<typename Dst, class Op>
+    static constexpr KernelFunc nativeKernel() { return &scalarBinaryKernel<type, Dst, wt, Op>; }
+};
+
+template<> struct EwDepthTraits<CV_8U>  : EwVecDepthTraits<CV_8U,  v_uint8,   v_uint8,  short,   uchar,    false, -1,     v_uint8>  {};
+template<> struct EwDepthTraits<CV_8S>  : EwVecDepthTraits<CV_8S,  v_int8,    v_uint8,  short,   schar,    false, CV_8U,  v_int8>   {};
+template<> struct EwDepthTraits<CV_16U> : EwVecDepthTraits<CV_16U, v_uint16,  v_uint16, int,     ushort,   false, -1,     v_uint16> {};
+template<> struct EwDepthTraits<CV_16S> : EwVecDepthTraits<CV_16S, v_int16,   v_uint16, int,     short,    false, CV_16U, v_int16>  {};
+#ifdef EW_HAVE_MULSAT32
+template<> struct EwDepthTraits<CV_32U> : EwVecDepthTraits<CV_32U, v_uint32,  v_uint32, int64_t, unsigned, true,  -1,     v_uint32> {};
+template<> struct EwDepthTraits<CV_32S> : EwVecDepthTraits<CV_32S, v_int32,   v_uint32, int64_t, int,      true,  CV_32U, v_int32>  {};
+#else
+template<> struct EwDepthTraits<CV_32U> : EwVecDepthTraits<CV_32U, v_uint32,  v_uint32, int64_t, unsigned, true,  -1,     void>     {};
+template<> struct EwDepthTraits<CV_32S> : EwVecDepthTraits<CV_32S, v_int32,   v_uint32, int64_t, int,      true,  CV_32U, void>     {};
+#endif
+template<> struct EwDepthTraits<CV_64U> : EwScalarDepthTraits<CV_64U, uint64_t, -1>     {};
+template<> struct EwDepthTraits<CV_64S> : EwScalarDepthTraits<CV_64S, int64_t,  CV_64U> {};
+#if CV_SIMD_16F
+template<> struct EwDepthTraits<CV_16F> : EwVecDepthTraits<CV_16F, v_float16, v_uint16, float,   hfloat,   false> {};
+#else
+template<> struct EwDepthTraits<CV_16F> : EwVecDepthTraits<CV_16F, v_float32, v_uint32, float,   float,    false> {};
+#endif
+template<> struct EwDepthTraits<CV_16BF>: EwVecDepthTraits<CV_16BF, v_float32, v_uint32, float,  float,    false> {};
+template<> struct EwDepthTraits<CV_32F> : EwVecDepthTraits<CV_32F, v_float32, v_uint32, float,   float,    false> {};
+#if CV_SIMD_64F || CV_SIMD_SCALABLE_64F
+template<> struct EwDepthTraits<CV_64F> : EwVecDepthTraits<CV_64F, v_float64, v_uint64, double, double,  true>  {};
+#else
+template<> struct EwDepthTraits<CV_64F> : EwScalarDepthTraits<CV_64F, double, -1> {};
+#endif
+
 // add dispatch: T x T -> R (operands already same depth T).
-//  - native saturating path (Wvec = native, use_simd=true) for T -> T on <=32-bit ints + f32
-//    (32-bit lanes via the local v_add_sat/v_sub_sat - v_add/v_sub wrap there);
-//  - widening f32-hub (Wvec = v_float32, use_simd=true) for the widened/half/float outputs;
-//  - scalar (use_simd=false) for 64-bit results and f64 (no vector path yet).
+//  - native saturating path for T -> T on <=32-bit ints + floats;
+//  - widening int16/int32/f32 path for widened outputs;
+//  - scalar for 64-bit results and f64 without 64-bit SIMD.
 template<class Op>
 TKernel getAddSubFunc(int T, int R)
 {
     KernelFunc fptr = nullptr;
-    switch (T)
-    {
-    case CV_8U:
-        fptr = R == CV_8U ? vecBinaryKernel<uchar, uchar, v_uint8, short, Op, uchar> :
-               R == CV_16S ? vecBinaryKernel<uchar, short, v_int16, short, Op, short> :
-               R == CV_32S ? vecBinaryKernel<uchar, int, v_int16, short, Op, short> :
-               R == CV_32F ? vecBinaryKernel<uchar, float, v_int16, short, Op, short> : nullptr;
-        break;
-    case CV_8S:
-        fptr =
-            R == CV_8S ? vecBinaryKernel<schar, schar, v_int8, short, Op, schar> :
-            R == CV_16S ? vecBinaryKernel<schar, short, v_int16, short, Op, short> :
-            R == CV_32S ? vecBinaryKernel<schar, int, v_int16, short, Op, short> :
-            R == CV_32F ? vecBinaryKernel<schar, float, v_int16, short, Op, short> : nullptr;
-        break;
-    case CV_16U:
-        fptr = R == CV_16U ? vecBinaryKernel<ushort, ushort, v_uint16, int, Op, ushort> :
-               R == CV_32S ? vecBinaryKernel<ushort, int, v_int32, int, Op, int> :
-               R == CV_32F ? vecBinaryKernel<ushort, float, v_int32, int, Op, int> : nullptr;
-        break;
-    case CV_16S:
-        fptr = R == CV_16S ? vecBinaryKernel<short, short, v_int16, int, Op, short> :
-               R == CV_32S ? vecBinaryKernel<short, int,   v_int32, int, Op, int> :
-               R == CV_32F ? vecBinaryKernel<short, float, v_int32, int, Op, int> : nullptr;
-        break;
-    case CV_32U:
-        fptr = R == CV_32U ? vecBinaryKernel<unsigned, unsigned, v_uint32, int64_t, Op, unsigned> :
-                R == CV_64S ? scalarBinaryKernel<unsigned, int64_t, int64_t, Op> :
-                R == CV_64F ? scalarBinaryKernel<unsigned, double, int64_t, Op> : nullptr;
-        break;
-    case CV_32S:
-        fptr = R == CV_32S ? vecBinaryKernel<int, int, v_int32, int64_t, Op, int> :
-               R == CV_64S ? scalarBinaryKernel<int, int64_t, int64_t, Op> :
-               R == CV_64F ? scalarBinaryKernel<int, double, int64_t, Op> : nullptr;
-        break;
-    case CV_64U:
-        fptr = R == CV_64U ? scalarBinaryKernel<uint64_t, uint64_t, uint64_t, Op> :
-               R == CV_64F ? scalarBinaryKernel<uint64_t, double, double, Op> : nullptr;
-        break;
-    case CV_64S:
-        fptr = R == CV_64S ? scalarBinaryKernel<int64_t, int64_t, int64_t, Op> :
-               R == CV_64F ? scalarBinaryKernel<int64_t, double, double, Op> : nullptr;
-        break;
-    case CV_16F:
-        fptr =
-        #if CV_SIMD_16F
-        R == CV_16F ? vecBinaryKernel<hfloat, hfloat, v_float16, float, Op, hfloat> :
-        #else
-        R == CV_16F ? vecBinaryKernel<hfloat, hfloat, v_float32, float, Op, float> :
-        #endif
-        R == CV_32F ? vecBinaryKernel<hfloat, float, v_float32, float, Op, float> : nullptr;
-        break;
-    case CV_16BF:
-        fptr =
-            R == CV_16BF ? vecBinaryKernel<bfloat, bfloat, v_float32, float, Op, float> :
-            R == CV_32F ? vecBinaryKernel<bfloat, float,  v_float32, float, Op, float> : nullptr;
-        break;
-    case CV_32F:
-        fptr = R == CV_32F ? vecBinaryKernel<float, float, v_float32, float, Op, float> : nullptr;
-        break;
-    case CV_64F:
-        #if CV_SIMD_64F || CV_SIMD_SCALABLE_64F
-        fptr = R == CV_64F ? vecBinaryKernel<double, double, v_float64, double, Op> : nullptr;
-        #else
-        fptr = R == CV_64F ? scalarBinaryKernel<double, double, double, Op> : nullptr;
-        #endif
-        break;
-    default:
-        ;
-    }
+    visitDepth(T, [&](auto dTag) CV_LAMBDA_ALWAYS_INLINE {
+        constexpr int D = decltype(dTag)::value;
+        using Tr = EwDepthTraits<D>;
+        using Ts = typename Tr::type;
+        if (R == D) {
+            fptr = Tr::template nativeKernel<Ts, Op>();
+        } else if constexpr (D == CV_8U || D == CV_8S) {
+            if (R == CV_16S)      fptr = vecBinaryKernel<Ts, short, v_int16, short, Op, short>;
+            else if (R == CV_32S) fptr = vecBinaryKernel<Ts, int,   v_int16, short, Op, short>;
+            else if (R == CV_32F) fptr = vecBinaryKernel<Ts, float, v_int16, short, Op, short>;
+        } else if constexpr (D == CV_16U || D == CV_16S) {
+            if (R == CV_32S)      fptr = vecBinaryKernel<Ts, int,   v_int32, int, Op, int>;
+            else if (R == CV_32F) fptr = vecBinaryKernel<Ts, float, v_int32, int, Op, int>;
+        } else if constexpr (D == CV_32U || D == CV_32S) {
+            if (R == CV_64S)      fptr = scalarBinaryKernel<Ts, int64_t, int64_t, Op>;
+            else if (R == CV_64F) fptr = scalarBinaryKernel<Ts, double,  int64_t, Op>;
+        } else if constexpr (D == CV_64U || D == CV_64S) {
+            if (R == CV_64F)      fptr = scalarBinaryKernel<Ts, double, double, Op>;
+        } else if constexpr (D == CV_16F || D == CV_16BF) {
+            if (R == CV_32F)      fptr = vecBinaryKernel<Ts, float, v_float32, float, Op, float>;
+        }
+    });
     return {fptr, nullptr, 0};
 }
 
+// mul dispatch: T x T -> R (with optional scale parameter).
+// <=16-bit ints and <=32-bit floats work in f32 (using mul_fast_vec for scale==1 integer
+// v_mul_sat); 32-bit ints and 64-bit types work in f64 (SIMD when CV_SIMD_64F is enabled).
 TKernel getMulFunc_(int T, int R)
 {
     KernelFunc fptr = nullptr;
-    switch (T)
-    {
-    case CV_8U:
-        fptr =   // scale==1 fast path: whole u8 registers, v_mul_sat widens+clamps inside; Wvec=f32 for scale
-            R == CV_8U ? vecBinaryKernel<uchar, uchar, v_float32, float, EwMul, float, v_uint8> :
-            R == CV_32F ? vecBinaryKernel<uchar, float, v_float32, float, EwMul> : nullptr;
-        break;
-    case CV_8S:
-        fptr =   // scale==1 fast path: whole s8 registers via v_mul_sat; Wvec=f32 for scale
-            R == CV_8S ? vecBinaryKernel<schar, schar, v_float32, float, EwMul, float, v_int8> :
-            R == CV_32F ? vecBinaryKernel<schar, float, v_float32, float, EwMul> : nullptr;
-        break;
-    case CV_16U:
-        fptr =   // scale==1 fast path: whole u16 registers via v_mul_sat; Wvec=f32 for scale
-            R == CV_16U ? vecBinaryKernel<ushort, ushort, v_float32, float, EwMul, float, v_uint16> :
-            R == CV_32F ? vecBinaryKernel<ushort, float,  v_float32, float, EwMul> : nullptr;
-        break;
-    case CV_16S:
-        fptr =   // scale==1 fast path: whole s16 registers via v_mul_sat; Wvec=f32 for scale
-            R == CV_16S ? vecBinaryKernel<short, short, v_float32, float, EwMul, float, v_int16> :
-            R == CV_32F ? vecBinaryKernel<short, float, v_float32, float, EwMul> : nullptr;
-        break;
-    case CV_16F:
-        fptr =
-            R == CV_16F ? vecBinaryKernel<hfloat, hfloat, v_float32, float, EwMul> :
-            R == CV_32F ? vecBinaryKernel<hfloat, float,  v_float32, float, EwMul> : nullptr;
-        break;
-    case CV_16BF:
-        fptr =
-            R == CV_16BF ? vecBinaryKernel<bfloat, bfloat, v_float32, float, EwMul> :
-            R == CV_32F ? vecBinaryKernel<bfloat, float,  v_float32, float, EwMul> : nullptr;
-        break;
-    case CV_32F:
-        fptr = R == CV_32F ? vecBinaryKernel<float, float, v_float32, float, EwMul> : nullptr;
-        break;
-    case CV_32U:
-        fptr =   // scale==1 fast path (where v_mul_sat32 exists): whole u32 registers, widening
-                 // multiply + saturating narrow; the f64 work vector serves the scale path
-        #if defined(EW_HAVE_MULSAT32) && (CV_SIMD_64F || CV_SIMD_SCALABLE_64F)
-            R == CV_32U ? vecBinaryKernel<unsigned, unsigned, v_float64, double, EwMul, double, v_uint32> :
-            R == CV_64F ? vecBinaryKernel<unsigned, double,   v_float64, double, EwMul> : nullptr;
-        #elif CV_SIMD_64F || CV_SIMD_SCALABLE_64F
-            R == CV_32U ? vecBinaryKernel<unsigned, unsigned, v_float64, double, EwMul> :
-            R == CV_64F ? vecBinaryKernel<unsigned, double,   v_float64, double, EwMul> : nullptr;
-        #else
-            R == CV_32U ? scalarBinaryKernel<unsigned, unsigned, double, EwMul> :
-            R == CV_64F ? scalarBinaryKernel<unsigned, double,   double, EwMul> : nullptr;
-        #endif
-        break;
-    case CV_32S:
-        fptr =   // scale==1 fast path: see CV_32U
-        #if defined(EW_HAVE_MULSAT32) && (CV_SIMD_64F || CV_SIMD_SCALABLE_64F)
-            R == CV_32S ? vecBinaryKernel<int, int,    v_float64, double, EwMul, double, v_int32> :
-            R == CV_64F ? vecBinaryKernel<int, double, v_float64, double, EwMul> : nullptr;
-        #elif CV_SIMD_64F || CV_SIMD_SCALABLE_64F
-            R == CV_32S ? vecBinaryKernel<int, int,    v_float64, double, EwMul> :
-            R == CV_64F ? vecBinaryKernel<int, double, v_float64, double, EwMul> : nullptr;
-        #else
-            R == CV_32S ? scalarBinaryKernel<int, int,    double, EwMul> :
-            R == CV_64F ? scalarBinaryKernel<int, double, double, EwMul> : nullptr;
-        #endif
-        break;
-    case CV_64U:
-        fptr = R == CV_64F ? scalarBinaryKernel<uint64_t, double, double, EwMul> : nullptr;
-        break;
-    case CV_64S:
-        fptr = R == CV_64F ? scalarBinaryKernel<int64_t,  double, double, EwMul> : nullptr;
-        break;
-    case CV_64F:
-        #if CV_SIMD_64F || CV_SIMD_SCALABLE_64F
-        fptr = R == CV_64F ? vecBinaryKernel<double, double, v_float64, double, EwMul> : nullptr;
-        #else
-        fptr = R == CV_64F ? scalarBinaryKernel<double,   double, double, EwMul> : nullptr;
-        #endif
-        break;
-    default:
-        ;
-    }
+    visitDepth(T, [&](auto dTag) CV_LAMBDA_ALWAYS_INLINE {
+        constexpr int D = decltype(dTag)::value;
+        using Tr = EwDepthTraits<D>;
+        using Ts = typename Tr::type;
+        if constexpr (!Tr::float_wide) {
+            using Wvec1 = std::conditional_t<std::is_void_v<typename Tr::mul_fast_vec>,
+                                             v_float32, typename Tr::mul_fast_vec>;
+            if (R == D) fptr = vecBinaryKernel<Ts, Ts, v_float32, float, EwMul, float, Wvec1>;
+            else if constexpr (D != CV_32F) {
+                if (R == CV_32F) fptr = vecBinaryKernel<Ts, float, v_float32, float, EwMul>;
+            }
+        } else if constexpr (D == CV_64U || D == CV_64S) {
+            if (R == CV_64F) fptr = scalarBinaryKernel<Ts, double, double, EwMul>;
+        } else {
+#if CV_SIMD_64F || CV_SIMD_SCALABLE_64F
+            using Wvec1 = std::conditional_t<std::is_void_v<typename Tr::mul_fast_vec>,
+                                             v_float64, typename Tr::mul_fast_vec>;
+            if (R == D) fptr = vecBinaryKernel<Ts, Ts, v_float64, double, EwMul, double, Wvec1>;
+            else if constexpr (D != CV_64F) {
+                if (R == CV_64F) fptr = vecBinaryKernel<Ts, double, v_float64, double, EwMul>;
+            }
+#else
+            if (R == D) fptr = scalarBinaryKernel<Ts, Ts, double, EwMul>;
+            else if constexpr (D != CV_64F) {
+                if (R == CV_64F) fptr = scalarBinaryKernel<Ts, double, double, EwMul>;
+            }
+#endif
+        }
+    });
     return {fptr, nullptr, 0};
+}
+
+template<typename Ts, typename Dst, bool Wide>
+static CV_ALWAYS_INLINE KernelFunc divKernel_(bool checked)
+{
+    if constexpr (!Wide) {
+        return checked ? vecBinaryKernel<Ts, Dst, v_float32, float, EwDivInt>
+                       : vecBinaryKernel<Ts, Dst, v_float32, float, EwDivFlt>;
+    } else {
+#if CV_SIMD_64F || CV_SIMD_SCALABLE_64F
+        return checked ? vecBinaryKernel<Ts, Dst, v_float64, double, EwDivInt>
+                       : vecBinaryKernel<Ts, Dst, v_float64, double, EwDivFlt>;
+#else
+        return checked ? scalarBinaryKernel<Ts, Dst, double, EwDivInt>
+                       : scalarBinaryKernel<Ts, Dst, double, EwDivFlt>;
+#endif
+    }
 }
 
 // `checked` (decided by the CALLER from the ORIGINAL input types) selects the divide-by-zero
 // policy, INDEPENDENT of the work type R: EwDivInt guards /0 -> 0 for integer-semantics division,
 // EwDivFlt does not (a/0 -> inf, saturating on a later cast, as cv::divide does for float inputs).
-// It must apply on EVERY row - two wide integers (e.g. 32U / 64S) promote to a 64F work type yet
-// still need the integer guard, so the float-work rows can't hardcode EwDivFlt.
 TKernel getDivFunc_(int T, int R, bool checked)
 {
     KernelFunc fptr = nullptr;
-    // SIMD via vecBinaryKernel: div scales the numerator in vec (a*scale/b), EwDivFlt (float a/0 -> inf,
-    // saturates on cast) / EwDivInt (v_select guards b==0 -> 0 post-facto). Prefer a DIRECT T->T kernel
-    // (1 pass, saturate on store) - emitBinary probes result==T first; a T->f32/f64 kernel serves an
-    // explicit float dtype. Work type: f32 for <=16-bit/f16/bf16/f32; f64 for 32/64-bit.
-    #define DIV(T_, Tr_, Wv_, W_) (checked ? vecBinaryKernel<T_, Tr_, Wv_, W_, EwDivInt> \
-                                           : vecBinaryKernel<T_, Tr_, Wv_, W_, EwDivFlt>)
-#if CV_SIMD_64F || CV_SIMD_SCALABLE_64F
-    #define DIVW(T_, Tr_) DIV(T_, Tr_, v_float64, double)                 // 32/64-bit, f64 SIMD
-#else
-    #define DIVW(T_, Tr_) (checked ? scalarBinaryKernel<T_, Tr_, double, EwDivInt> \
-                                    : scalarBinaryKernel<T_, Tr_, double, EwDivFlt>)
-#endif
-    switch (T)
-    {
-    case CV_8U:   fptr = R==CV_8U  ? DIV(uchar,  uchar,  v_float32, float) : R==CV_32F ? DIV(uchar,  float, v_float32, float) : nullptr; break;
-    case CV_8S:   fptr = R==CV_8S  ? DIV(schar,  schar,  v_float32, float) : R==CV_32F ? DIV(schar,  float, v_float32, float) : nullptr; break;
-    case CV_16U:  fptr = R==CV_16U ? DIV(ushort, ushort, v_float32, float) : R==CV_32F ? DIV(ushort, float, v_float32, float) : nullptr; break;
-    case CV_16S:  fptr = R==CV_16S ? DIV(short,  short,  v_float32, float) : R==CV_32F ? DIV(short,  float, v_float32, float) : nullptr; break;
-    case CV_16F:  fptr = R==CV_16F ? DIV(hfloat, hfloat, v_float32, float) : R==CV_32F ? DIV(hfloat, float, v_float32, float) : nullptr; break;
-    case CV_16BF: fptr = R==CV_16BF? DIV(bfloat, bfloat, v_float32, float) : R==CV_32F ? DIV(bfloat, float, v_float32, float) : nullptr; break;
-    case CV_32F:  fptr = R==CV_32F ? DIV(float,  float,  v_float32, float) : nullptr; break;
-    case CV_32U:  fptr = R==CV_32U ? DIVW(unsigned, unsigned) : R==CV_64F ? DIVW(unsigned, double) : nullptr; break;
-    case CV_32S:  fptr = R==CV_32S ? DIVW(int,      int)      : R==CV_64F ? DIVW(int,      double) : nullptr; break;
-    case CV_64U:  fptr = R==CV_64F ? DIVW(uint64_t, double) : nullptr; break;
-    case CV_64S:  fptr = R==CV_64F ? DIVW(int64_t,  double) : nullptr; break;
-    case CV_64F:  fptr = R==CV_64F ? DIVW(double,   double) : nullptr; break;
-    default:      ;
-    }
-    #undef DIV
-    #undef DIVW
+    visitDepth(T, [&](auto dTag) CV_LAMBDA_ALWAYS_INLINE {
+        constexpr int D = decltype(dTag)::value;
+        using Tr = EwDepthTraits<D>;
+        using Ts = typename Tr::type;
+        if constexpr (!Tr::float_wide) {
+            if (R == D) fptr = divKernel_<Ts, Ts, false>(checked);
+            else if constexpr (D != CV_32F) {
+                if (R == CV_32F) fptr = divKernel_<Ts, float, false>(checked);
+            }
+        } else {
+            if constexpr (D == CV_32U || D == CV_32S) {
+                if (R == D) fptr = divKernel_<Ts, Ts, true>(checked);
+                else if (R == CV_64F) fptr = divKernel_<Ts, double, true>(checked);
+            } else {
+                if (R == CV_64F) fptr = divKernel_<Ts, double, true>(checked);
+            }
+        }
+    });
     return {fptr, nullptr, 0};
 }
 
-
-// min / max: T x T -> T for every depth. Native v_min/v_max on the matching lane type (8/16/32-bit
-// ints, f16/bf16/f32); 64-bit ints use the scalar path. Op = EwMin or EwMax.
+// min / max: T x T -> T for every depth. Op = EwMin or EwMax.
 template<class Op>
 static TKernel getMinMaxFunc(int T)
 {
     KernelFunc fptr = nullptr;
-    switch (T)
-    {
-    case CV_8U:   fptr = vecBinaryKernel<uchar,    uchar,    v_uint8,   short,   Op, uchar>; break;
-    case CV_8S:   fptr = vecBinaryKernel<schar,    schar,    v_int8,    short,   Op, schar>; break;
-    case CV_16U:  fptr = vecBinaryKernel<ushort,   ushort,   v_uint16,  int,     Op, ushort>; break;
-    case CV_16S:  fptr = vecBinaryKernel<short,    short,    v_int16,   int,     Op, short>; break;
-    case CV_32U:  fptr = vecBinaryKernel<unsigned, unsigned, v_uint32,  int64_t, Op, unsigned>; break;
-    case CV_32S:  fptr = vecBinaryKernel<int,      int,      v_int32,   int64_t, Op, int>; break;
-    case CV_16F:
-        #if CV_SIMD_16F
-        fptr = vecBinaryKernel<hfloat,   hfloat,   v_float16, float,   Op, hfloat>;
-        #else
-        fptr = vecBinaryKernel<hfloat,   hfloat,   v_float32, float,   Op, float>;
-        #endif
-        break;
-    case CV_16BF: fptr = vecBinaryKernel<bfloat, bfloat, v_float32, float, Op, float>; break;
-    case CV_32F:  fptr = vecBinaryKernel<float, float, v_float32, float, Op, float>; break;
-    case CV_64U:  fptr = scalarBinaryKernel<uint64_t, uint64_t, uint64_t, Op>; break;
-    case CV_64S:  fptr = scalarBinaryKernel<int64_t,  int64_t,  int64_t,  Op>; break;
-    #if CV_SIMD_64F || CV_SIMD_SCALABLE_64F
-    case CV_64F:  fptr = vecBinaryKernel<double, double, v_float64, double, Op, double>; break;
-    #else
-    case CV_64F:  fptr = scalarBinaryKernel<double,   double,   double,   Op>; break;
-    #endif
-    default:      ;
-    }
+    visitDepth(T, [&](auto dTag) CV_LAMBDA_ALWAYS_INLINE {
+        using Tr = EwDepthTraits<decltype(dTag)::value>;
+        fptr = Tr::template nativeKernel<typename Tr::type, Op>();
+    });
     return {fptr, nullptr, 0};
 }
 
 // absdiff: |a-b|, T x T -> R.
+// Signed T has TWO outputs: R==T -> EwAbsdiffS (saturating |a-b| kept in the signed range);
+// R==(unsigned type of the same width) -> EwAbsdiff (true |a-b| for an explicit unsigned dst).
 TKernel getAbsdiffFunc_(int T, int R)
 {
-    // Signed T has TWO outputs: R==T -> EwAbsdiffS (saturating |a-b| kept in the signed range, native work,
-    // ONE pass - the depth cv::absdiff keeps); R==(the unsigned type of the same width) -> EwAbsdiff (the
-    // true |a-b| via v_absdiff, for an explicit unsigned dst). Unsigned/float T only produce R==T. Each case
-    // returns nullptr for a wrong R (no separate rdepth guard).
     KernelFunc fptr = nullptr;
-    switch (T)
-    {
-    case CV_8U:   fptr = R == CV_8U  ? vecBinaryKernel<uchar,  uchar,  v_uint8,  short,   EwAbsdiff, uchar>  : nullptr; break;
-    case CV_16U:  fptr = R == CV_16U ? vecBinaryKernel<ushort, ushort, v_uint16, int,     EwAbsdiff, ushort> : nullptr; break;
-    case CV_32U:  fptr = R == CV_32U ? vecBinaryKernel<unsigned, unsigned, v_uint32, int64_t, EwAbsdiff, unsigned> : nullptr; break;
-    case CV_8S:   fptr = R == CV_8S  ? vecBinaryKernel<schar, schar, v_int8,  short,   EwAbsdiffS, schar> :
-                         R == CV_8U  ? vecBinaryKernel<schar, uchar, v_int8,  short,   EwAbsdiff,  schar> : nullptr; break;
-    case CV_16S:  fptr = R == CV_16S ? vecBinaryKernel<short, short, v_int16, int,     EwAbsdiffS, short> :
-                         R == CV_16U ? vecBinaryKernel<short, ushort, v_int16, int,     EwAbsdiff,  short> : nullptr; break;
-    case CV_32S:  fptr = R == CV_32S ? vecBinaryKernel<int,   int,   v_int32, int64_t, EwAbsdiffS, int> :
-                         R == CV_32U ? vecBinaryKernel<int, unsigned, v_int32, int64_t, EwAbsdiff,  int> : nullptr; break;
-    #if CV_SIMD_16F
-    case CV_16F:  fptr = R == CV_16F ? vecBinaryKernel<hfloat, hfloat, v_float16, float, EwAbsdiff, hfloat> : nullptr; break;
-    #else
-    case CV_16F:  fptr = R == CV_16F ? vecBinaryKernel<hfloat, hfloat, v_float32, float, EwAbsdiff, float>  : nullptr; break;
-    #endif
-    case CV_16BF: fptr = R == CV_16BF ? vecBinaryKernel<bfloat, bfloat, v_float32, float, EwAbsdiff, float> : nullptr; break;
-    case CV_32F:  fptr = R == CV_32F  ? vecBinaryKernel<float,  float,  v_float32, float, EwAbsdiff, float> : nullptr; break;
-    case CV_64U:  fptr = R == CV_64U  ? scalarBinaryKernel<uint64_t, uint64_t, uint64_t, EwAbsdiff> : nullptr; break;
-    case CV_64S:  fptr = R == CV_64S  ? scalarBinaryKernel<int64_t,  int64_t,  int64_t,  EwAbsdiffS> :
-                         R == CV_64U  ? scalarBinaryKernel<int64_t,  uint64_t, int64_t,  EwAbsdiff> : nullptr; break;
-    #if CV_SIMD_64F || CV_SIMD_SCALABLE_64F
-    case CV_64F:  fptr = R == CV_64F  ? vecBinaryKernel<double, double, v_float64, double, EwAbsdiff, double> : nullptr; break;
-    #else
-    case CV_64F:  fptr = R == CV_64F  ? scalarBinaryKernel<double, double, double, EwAbsdiff> : nullptr; break;
-    #endif
-    default:      ;
-    }
+    visitDepth(T, [&](auto dTag) CV_LAMBDA_ALWAYS_INLINE {
+        constexpr int D = decltype(dTag)::value;
+        using Tr = EwDepthTraits<D>;
+        using Ts = typename Tr::type;
+        constexpr bool kSignedInt = (Tr::unsigned_depth >= 0);
+        using SameOp = std::conditional_t<kSignedInt, EwAbsdiffS, EwAbsdiff>;
+        if (R == D) {
+            fptr = Tr::template nativeKernel<Ts, SameOp>();
+        } else if constexpr (kSignedInt) {
+            if (R == Tr::unsigned_depth)
+                fptr = Tr::template nativeKernel<std::make_unsigned_t<Ts>, EwAbsdiff>();
+        }
+    });
     return {fptr, nullptr, 0};
 }
 
-// compare: T x T -> u8 mask. Directly-comparable depths (u8/s8/u16/s16/u32/s32/f32) take the SIMD
-// vecCompareKernel; f16/bf16 and 64-bit int depths fall back to scalarCompareKernel. The returned kernel
-// defaults to a 255 mask in TKernel::flags (cv::compare-compatible); kernel.flags=1 gives a 0/1 mask.
+// compare: T x T -> u8 mask.
 template<class Cmp>
 static KernelFunc compareByType(int T)
 {
-    switch (T)
-    {
-    case CV_8U:   return vecCompareKernel<uchar,    v_uint8,   v_uint8,  Cmp>;
-    case CV_8S:   return vecCompareKernel<schar,    v_int8,    v_uint8,  Cmp>;
-    case CV_16U:  return vecCompareKernel<ushort,   v_uint16,  v_uint16, Cmp>;
-    case CV_16S:  return vecCompareKernel<short,    v_int16,   v_uint16, Cmp>;
-    case CV_32U:  return vecCompareKernel<unsigned, v_uint32,  v_uint32, Cmp>;
-    case CV_32S:  return vecCompareKernel<int,      v_int32,   v_uint32, Cmp>;
-    case CV_32F:  return vecCompareKernel<float,    v_float32, v_uint32, Cmp>;
-    #if CV_SIMD_16F
-    case CV_16F:  return vecCompareKernel<hfloat,   v_float16, v_uint16, Cmp>;
-    #else
-    case CV_16F:  return vecCompareKernel<hfloat,   v_float32, v_uint32, Cmp>;   // widen f16->f32
-    #endif
-    case CV_16BF: return vecCompareKernel<bfloat,   v_float32, v_uint32, Cmp>;   // widen bf16->f32 (no native)
     // CV_Bool is logical, not a one-byte integer: compare it as (x != 0), so a non-canonical
     // byte compares equal to 1 rather than above it.
-    case CV_Bool:        return scalarCompareKernel<uchar,    uchar,    Cmp, true>;
-    case CV_8F_E4M3FN:   return scalarCompareKernel<fp8_t,    float,    Cmp>;
-    case CV_8F_E4M3FNUZ: return scalarCompareKernel<fp8a_t,   float,    Cmp>;
-    case CV_64U:  return scalarCompareKernel<uint64_t, uint64_t, Cmp>;
-    case CV_64S:  return scalarCompareKernel<int64_t,  int64_t,  Cmp>;
-    #if CV_SIMD_64F || CV_SIMD_SCALABLE_64F
-    case CV_64F:  return vecCompareKernel<double,   v_float64, v_uint64, Cmp>;
-    #else
-    case CV_64F:  return scalarCompareKernel<double,   double,   Cmp>;
-    #endif
-    default:      return nullptr;
-    }
+    if (T == CV_Bool)        return scalarCompareKernel<uchar,  uchar, Cmp, true>;
+    if (T == CV_8F_E4M3FN)   return scalarCompareKernel<fp8_t,  float, Cmp>;
+    if (T == CV_8F_E4M3FNUZ) return scalarCompareKernel<fp8a_t, float, Cmp>;
+    KernelFunc fptr = nullptr;
+    visitDepth(T, [&](auto dTag) CV_LAMBDA_ALWAYS_INLINE {
+        using Tr = EwDepthTraits<decltype(dTag)::value>;
+        using Ts = typename Tr::type;
+        if constexpr (Tr::has_vec)
+            fptr = vecCompareKernel<Ts, typename Tr::vec, typename Tr::cmp_uvec, Cmp>;
+        else
+            fptr = scalarCompareKernel<Ts, Ts, Cmp>;
+    });
+    return fptr;
 }
 
 TKernel getCmpFunc_(TOp op, int T)
@@ -1599,33 +1536,36 @@ static int addWeightedKernel(const void* src0_, size_t s0y, size_t s0x,
     return 0;
 }
 
+// addWeighted dispatch: f32 SIMD for !float_wide (CV_16BF always promotes to CV_32F);
+// f64 (SIMD if CV_SIMD_64F, else scalar) for 32-bit ints and 64-bit types.
 TKernel getAddWeightedFunc_(int T, int R)
 {
     KernelFunc f = nullptr;
-    #define AWS(Tt, Rr) addWeightedKernel<Tt, Rr, v_float32, float, true>
+    visitDepth(T, [&](auto dTag) CV_LAMBDA_ALWAYS_INLINE {
+        constexpr int D = decltype(dTag)::value;
+        using Tr = EwDepthTraits<D>;
+        using Ts = typename Tr::type;
+        if constexpr (!Tr::float_wide) {
+            if constexpr (D != CV_16BF) {
+                if (R == D) { f = addWeightedKernel<Ts, Ts, v_float32, float, true>; return; }
+            }
+            if constexpr (D != CV_32F) {
+                if (R == CV_32F) f = addWeightedKernel<Ts, float, v_float32, float, true>;
+            }
+        } else {
 #if CV_SIMD_64F || CV_SIMD_SCALABLE_64F
-    #define AWD(Tt, Rr) addWeightedKernel<Tt, Rr, v_float64, double, true>       // f64 SIMD
+            using Wvec = v_float64;
+            constexpr bool kSimd = true;
 #else
-    #define AWD(Tt, Rr) addWeightedKernel<Tt, Rr, v_float32, double, false>      // scalar (v_float32 unused)
+            using Wvec = v_float32;
+            constexpr bool kSimd = false;
 #endif
-    switch (T)
-    {
-    case CV_8U:  f = R==CV_8U  ? AWS(uint8_t,  uint8_t)  : R==CV_32F ? AWS(uint8_t,  float) : nullptr; break;
-    case CV_8S:  f = R==CV_8S  ? AWS(int8_t,   int8_t)   : R==CV_32F ? AWS(int8_t,   float) : nullptr; break;
-    case CV_16U: f = R==CV_16U ? AWS(uint16_t, uint16_t) : R==CV_32F ? AWS(uint16_t, float) : nullptr; break;
-    case CV_16S: f = R==CV_16S ? AWS(int16_t,  int16_t)  : R==CV_32F ? AWS(int16_t,  float) : nullptr; break;
-    case CV_16F: f = R==CV_16F ? AWS(hfloat,   hfloat)   : R==CV_32F ? AWS(hfloat,   float) : nullptr; break;
-    case CV_16BF:f = R==CV_32F ? AWS(bfloat,   float) : nullptr; break;
-    case CV_32F: f = R==CV_32F ? AWS(float,    float) : nullptr; break;
-    case CV_32U: f = R==CV_32U ? AWD(unsigned, unsigned) : R==CV_64F ? AWD(unsigned, double) : nullptr; break;
-    case CV_32S: f = R==CV_32S ? AWD(int,      int)      : R==CV_64F ? AWD(int,      double) : nullptr; break;
-    case CV_64U: f = R==CV_64F ? AWD(uint64_t, double) : nullptr; break;
-    case CV_64S: f = R==CV_64F ? AWD(int64_t,  double) : nullptr; break;
-    case CV_64F: f = R==CV_64F ? AWD(double,   double) : nullptr; break;
-    default: ;
-    }
-    #undef AWS
-    #undef AWD
+            if constexpr (D == CV_32U || D == CV_32S) {
+                if (R == D) { f = addWeightedKernel<Ts, Ts, Wvec, double, kSimd>; return; }
+            }
+            if (R == CV_64F) f = addWeightedKernel<Ts, double, Wvec, double, kSimd>;
+        }
+    });
     return {f, nullptr, 0};
 }
 
@@ -1875,29 +1815,20 @@ static int scalarClampKernel(const void* src0_, size_t s0y, size_t s0x,
     return 0;
 }
 
+// clamp dispatch: uses native SIMD clampKernel for integer/f32/f64 depths with SIMD,
+// falling back to scalarClampKernel for 64-bit ints and 16-bit floats (compared in float).
 TKernel getClampFunc_(int T)
 {
     KernelFunc fptr = nullptr;
-    switch (T)
-    {
-    case CV_8U:   fptr = clampKernel<uchar,    v_uint8  >; break;
-    case CV_8S:   fptr = clampKernel<schar,    v_int8   >; break;
-    case CV_16U:  fptr = clampKernel<ushort,   v_uint16 >; break;
-    case CV_16S:  fptr = clampKernel<short,    v_int16  >; break;
-    case CV_32U:  fptr = clampKernel<unsigned, v_uint32 >; break;
-    case CV_32S:  fptr = clampKernel<int,      v_int32  >; break;
-    case CV_32F:  fptr = clampKernel<float,    v_float32>; break;
-#if CV_SIMD_64F || CV_SIMD_SCALABLE_64F
-    case CV_64F:  fptr = clampKernel<double,   v_float64>; break;
-#else
-    case CV_64F:  fptr = scalarClampKernel<double, double>; break;
-#endif
-    case CV_16F:  fptr = scalarClampKernel<hfloat, float>; break;
-    case CV_16BF: fptr = scalarClampKernel<bfloat, float>; break;
-    case CV_64U:  fptr = scalarClampKernel<uint64_t, uint64_t>; break;
-    case CV_64S:  fptr = scalarClampKernel<int64_t,  int64_t >; break;
-    default: ;
-    }
+    visitDepth(T, [&](auto dTag) CV_LAMBDA_ALWAYS_INLINE {
+        constexpr int D = decltype(dTag)::value;
+        using Tr = EwDepthTraits<D>;
+        using Ts = typename Tr::type;
+        if constexpr (Tr::has_vec && D != CV_16F && D != CV_16BF)
+            fptr = clampKernel<Ts, typename Tr::vec>;
+        else
+            fptr = scalarClampKernel<Ts, typename Tr::wt>;
+    });
     return {fptr, nullptr, 0};
 }
 
@@ -1972,23 +1903,23 @@ TKernel getSubFunc_(int T, int R) { return getAddSubFunc<EwSub>(T, R); }
 TKernel getMinFunc_(int T, int R) { (void)R; return getMinMaxFunc<EwMin>(T); }
 TKernel getMaxFunc_(int T, int R) { (void)R; return getMinMaxFunc<EwMax>(T); }
 
+// hypot / atan2: float-only depths (FloatDepthSeq), matching R == T.
 TKernel getHypotFunc_(int T, int R)
 {
     if (R != T)
         return {};
     KernelFunc fptr = nullptr;
-    switch (T)
-    {
-    case CV_16F:  fptr = vecBinaryKernel<hfloat, hfloat, v_float32, float, EwHypot>; break;
-    case CV_16BF: fptr = vecBinaryKernel<bfloat, bfloat, v_float32, float, EwHypot>; break;
-    case CV_32F:  fptr = vecBinaryKernel<float,  float,  v_float32, float, EwHypot>; break;
-#if CV_SIMD_64F || CV_SIMD_SCALABLE_64F
-    case CV_64F:  fptr = vecBinaryKernel<double, double, v_float64, double, EwHypot>; break;
-#else
-    case CV_64F:  fptr = scalarBinaryKernel<double, double, double, EwHypot>; break;
-#endif
-    default: ;
-    }
+    visitDepth<FloatDepthSeq>(T, [&](auto dTag) {
+        constexpr int D = decltype(dTag)::value;
+        using Tr = EwDepthTraits<D>;
+        using Ts = typename Tr::type;
+        if constexpr (D != CV_64F)
+            fptr = vecBinaryKernel<Ts, Ts, v_float32, float, EwHypot>;
+        else if constexpr (Tr::has_vec)
+            fptr = vecBinaryKernel<double, double, typename Tr::vec, double, EwHypot>;
+        else
+            fptr = scalarBinaryKernel<double, double, double, EwHypot>;
+    });
     return {fptr, nullptr, 0};
 }
 
@@ -1997,14 +1928,14 @@ TKernel getAtan2Func_(int T, int R)
     if (R != T)
         return {};
     KernelFunc fptr = nullptr;
-    switch (T)
-    {
-    case CV_16F:  fptr = vecBinaryKernel<hfloat, hfloat, v_float32, float, EwAtan2>; break;
-    case CV_16BF: fptr = vecBinaryKernel<bfloat, bfloat, v_float32, float, EwAtan2>; break;
-    case CV_32F:  fptr = vecBinaryKernel<float,  float,  v_float32, float, EwAtan2>; break;
-    case CV_64F:  fptr = scalarBinaryKernel<double, double, double, EwAtan2>; break;   // exact std::atan2
-    default: ;
-    }
+    visitDepth<FloatDepthSeq>(T, [&](auto dTag) {
+        constexpr int D = decltype(dTag)::value;
+        using Ts = typename EwDepthTraits<D>::type;
+        if constexpr (D != CV_64F)
+            fptr = vecBinaryKernel<Ts, Ts, v_float32, float, EwAtan2>;
+        else
+            fptr = scalarBinaryKernel<double, double, double, EwAtan2>;   // exact std::atan2
+    });
     return {fptr, nullptr, 0};
 }
 

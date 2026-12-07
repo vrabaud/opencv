@@ -45,6 +45,16 @@
 #define OPENCV_CORE_TRAITS_HPP
 
 #include "opencv2/core/cvdef.h"
+#include <array>
+#include <utility>
+
+#ifndef CV_LAMBDA_ALWAYS_INLINE
+#if defined(__GNUC__) || defined(__clang__)
+#define CV_LAMBDA_ALWAYS_INLINE __attribute__((always_inline))
+#else
+#define CV_LAMBDA_ALWAYS_INLINE
+#endif
+#endif
 
 namespace cv
 {
@@ -509,6 +519,29 @@ template<typename T>
 struct Type
 { enum { value = DataType<T>::type }; };
 
+/** Maps an OpenCV depth constant (e.g. CV_8U, CV_32F, CV_Bool) to its C++ element type.
+ *  Inverse of traits::Depth<T>. */
+template<int _depth> struct DepthToType {};
+template<> struct DepthToType<CV_8U>          { using type = uchar;    };
+template<> struct DepthToType<CV_8S>          { using type = schar;    };
+template<> struct DepthToType<CV_16U>         { using type = ushort;   };
+template<> struct DepthToType<CV_16S>         { using type = short;    };
+template<> struct DepthToType<CV_32S>         { using type = int;      };
+template<> struct DepthToType<CV_32U>         { using type = unsigned; };
+template<> struct DepthToType<CV_32F>         { using type = float;    };
+template<> struct DepthToType<CV_64F>         { using type = double;   };
+template<> struct DepthToType<CV_64U>         { using type = uint64_t; };
+template<> struct DepthToType<CV_64S>         { using type = int64_t;  };
+template<> struct DepthToType<CV_16F>         { using type = hfloat;   };
+template<> struct DepthToType<CV_16BF>        { using type = bfloat;   };
+template<> struct DepthToType<CV_8F_E4M3FN>   { using type = fp8_t;    };
+template<> struct DepthToType<CV_8F_E4M3FNUZ> { using type = fp8a_t;   };
+template<> struct DepthToType<CV_Bool>        { using type = bool;     };
+
+/** Convenience alias for typename traits::DepthToType<_depth>::type. */
+template<int _depth>
+using DepthToType_t = typename DepthToType<_depth>::type;
+
 /** Similar to traits::Type<T> but has value = -1 in case of unknown type (instead of compiler error) */
 template<typename T, bool available = internal::CheckMember_type< DataType<T> >::value >
 struct SafeType {};
@@ -535,6 +568,74 @@ struct SafeFmt<T, true>
 
 
 } // namespace
+
+namespace detail {
+
+template <typename FnT, int Row, template <int, int> class Entry, int... Cols>
+static constexpr std::array<FnT, sizeof...(Cols)> makeTableRow2D_(
+    std::integer_sequence<int, Cols...>)
+{
+    return {{Entry<Row, Cols>::value...}};
+}
+
+template <typename FnT, int Col, template <int, int> class Entry, int... Rows>
+static constexpr std::array<FnT, sizeof...(Rows)> makeTableCol2D_(
+    std::integer_sequence<int, Rows...>)
+{
+    return {{Entry<Rows, Col>::value...}};
+}
+
+template <typename FnT, int NumCols, template <int, int> class Entry, int... Rows>
+static constexpr std::array<std::array<FnT, NumCols>, sizeof...(Rows)> makeTable2D_(
+    std::integer_sequence<int, Rows...>)
+{
+    return {{makeTableRow2D_<FnT, Rows, Entry>(
+        std::make_integer_sequence<int, NumCols>{})...}};
+}
+
+template <typename FnT, int NumRows, int NumCols,
+          template <int, int> class Entry,
+          int StaticR = -1, int StaticC = -1>
+inline FnT lookupTable2D(int r, int c)
+{
+    if constexpr (StaticR >= 0 && StaticC >= 0) {
+        CV_UNUSED(r);
+        CV_UNUSED(c);
+        if constexpr (StaticR < NumRows && StaticC < NumCols)
+            return Entry<StaticR, StaticC>::value;
+        else
+            return nullptr;
+    } else if constexpr (StaticR >= 0) {
+        CV_UNUSED(r);
+        if constexpr (StaticR < NumRows) {
+            static constexpr auto row = makeTableRow2D_<FnT, StaticR, Entry>(
+                std::make_integer_sequence<int, NumCols>{});
+            return (static_cast<unsigned>(c) < static_cast<unsigned>(NumCols)) ? row[c] : nullptr;
+        } else {
+            CV_UNUSED(c);
+            return nullptr;
+        }
+    } else if constexpr (StaticC >= 0) {
+        CV_UNUSED(c);
+        if constexpr (StaticC < NumCols) {
+            static constexpr auto col = makeTableCol2D_<FnT, StaticC, Entry>(
+                std::make_integer_sequence<int, NumRows>{});
+            return (static_cast<unsigned>(r) < static_cast<unsigned>(NumRows)) ? col[r] : nullptr;
+        } else {
+            CV_UNUSED(r);
+            return nullptr;
+        }
+    } else {
+        static constexpr auto tab = makeTable2D_<FnT, NumCols, Entry>(
+            std::make_integer_sequence<int, NumRows>{});
+        return (static_cast<unsigned>(r) < static_cast<unsigned>(NumRows) &&
+                static_cast<unsigned>(c) < static_cast<unsigned>(NumCols))
+                   ? tab[r][c]
+                   : nullptr;
+    }
+}
+
+} // namespace detail
 
 } // cv
 

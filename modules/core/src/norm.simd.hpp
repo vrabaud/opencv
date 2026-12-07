@@ -15,18 +15,6 @@ using NormDiffFunc = int (*)(const uchar*, const uchar*, const uchar*, uchar*, i
 
 CV_CPU_OPTIMIZATION_NAMESPACE_BEGIN
 
-template<typename T, typename RT, int (*fn)(const T*, const uchar*, RT*, int, int)>
-static int normWrap(const uchar* src1, const uchar* src2, uchar* res, int len, int cn)
-{
-    return fn((const T*)src1, src2, (RT*)res, len, cn);
-}
-
-template<typename T, typename RT, int (*fn)(const T*, const T*, const uchar*, RT*, int, int)>
-static int normDiffWrap(const uchar* src1, const uchar* src2, const uchar* src3, uchar* res, int len, int cn)
-{
-    return fn((const T*)src1, (const T*)src2, src3, (RT*)res, len, cn);
-}
-
 NormFunc getNormFunc(int normType, int depth);
 NormDiffFunc getNormDiffFunc(int normType, int depth);
 
@@ -2814,162 +2802,83 @@ normDiffL2_Bool(const uchar* src1, const uchar* src2, const uchar* mask, int* _r
     return normDiffL1_Bool(src1, src2, mask, _result, len, cn);
 }
 
-#define CV_DEF_NORM_FUNC(L, suffix, type, ntype) \
-    static int norm##L##_##suffix(const type* src, const uchar* mask, ntype* r, int len, int cn) \
-{ CV_INSTRUMENT_REGION(); return norm##L##_(src, mask, r, len, cn); } \
-    static int normDiff##L##_##suffix(const type* src1, const type* src2, \
-    const uchar* mask, ntype* r, int len, int cn) \
-{ return normDiff##L##_(src1, src2, mask, r, (int)len, cn); }
+// Per-depth accumulator/result types for norm{Inf,L1,L2}_ and normDiff{Inf,L1,L2}_.
+// CV_Bool uses dedicated norm*_Bool / normDiff*_Bool helpers directly in the wrappers below.
+template <int D> struct NormDepthTraits;
+template <> struct NormDepthTraits<CV_8U>          { using inf_type = int;      using l1_type = int;    using l2_type = int;    };
+template <> struct NormDepthTraits<CV_8S>          { using inf_type = int;      using l1_type = int;    using l2_type = int;    };
+template <> struct NormDepthTraits<CV_16U>         { using inf_type = int;      using l1_type = int;    using l2_type = double; };
+template <> struct NormDepthTraits<CV_16S>         { using inf_type = int;      using l1_type = int;    using l2_type = double; };
+template <> struct NormDepthTraits<CV_32S>         { using inf_type = unsigned; using l1_type = double; using l2_type = double; };
+template <> struct NormDepthTraits<CV_32F>         { using inf_type = float;    using l1_type = double; using l2_type = double; };
+template <> struct NormDepthTraits<CV_64F>         { using inf_type = double;   using l1_type = double; using l2_type = double; };
+template <> struct NormDepthTraits<CV_16F>         { using inf_type = float;    using l1_type = float;  using l2_type = float;  };
+template <> struct NormDepthTraits<CV_16BF>        { using inf_type = float;    using l1_type = float;  using l2_type = float;  };
+template <> struct NormDepthTraits<CV_64U>         { using inf_type = uint64;   using l1_type = double; using l2_type = double; };
+template <> struct NormDepthTraits<CV_64S>         { using inf_type = uint64;   using l1_type = double; using l2_type = double; };
+template <> struct NormDepthTraits<CV_32U>         { using inf_type = unsigned; using l1_type = double; using l2_type = double; };
+template <> struct NormDepthTraits<CV_8F_E4M3FN>   { using inf_type = float;    using l1_type = float;  using l2_type = float;  };
+template <> struct NormDepthTraits<CV_8F_E4M3FNUZ> { using inf_type = float;    using l1_type = float;  using l2_type = float;  };
 
-#define CV_DEF_NORM_ALL(suffix, type, inftype, l1type, l2type) \
-    CV_DEF_NORM_FUNC(Inf, suffix, type, inftype) \
-    CV_DEF_NORM_FUNC(L1, suffix, type, l1type) \
-    CV_DEF_NORM_FUNC(L2, suffix, type, l2type)
+template <int D>
+using NormElemType_t = std::conditional_t<D == CV_64U, uint64,
+                       std::conditional_t<D == CV_64S, int64, traits::DepthToType_t<D>>>;
 
-CV_DEF_NORM_ALL(8u, uchar, int, int, int)
-CV_DEF_NORM_ALL(8s, schar, int, int, int)
-CV_DEF_NORM_ALL(16u, ushort, int, int, double)
-CV_DEF_NORM_ALL(16s, short, int, int, double)
-CV_DEF_NORM_ALL(32u, unsigned, unsigned, double, double)
-CV_DEF_NORM_ALL(32s, int, unsigned, double, double)
-CV_DEF_NORM_ALL(32f, float, float, double, double)
-CV_DEF_NORM_ALL(64f, double, double, double, double)
-CV_DEF_NORM_ALL(64u, uint64, uint64, double, double)
-CV_DEF_NORM_ALL(64s, int64, uint64, double, double)
-CV_DEF_NORM_ALL(16f, hfloat, float, float, float)
-CV_DEF_NORM_ALL(16bf, bfloat, float, float, float)
-CV_DEF_NORM_ALL(8f, fp8_t, float, float, float)
-CV_DEF_NORM_ALL(8fnuz, fp8a_t, float, float, float)
+// Type-erased wrappers adapting norm{Inf,L1,L2}_ and normDiff{Inf,L1,L2}_ to NormFunc / NormDiffFunc.
+// NormIdx: 0 = NORM_INF, 1 = NORM_L1, 2 = NORM_L2.
+template <int NormIdx, int D>
+static int normKernelWrap(const uchar* src1, const uchar* src2, uchar* res, int len, int cn)
+{
+    if constexpr (D == CV_Bool) {
+        switch (NormIdx) {
+        case 0:  return normInf_Bool(src1, src2, (int*)res, len, cn);
+        case 1:  return normL1_Bool(src1, src2, (int*)res, len, cn);
+        default: return normL2_Bool(src1, src2, (int*)res, len, cn);
+        }
+    } else {
+        using Traits = NormDepthTraits<D>;
+        using T = NormElemType_t<D>;
+        CV_INSTRUMENT_REGION();
+        switch (NormIdx) {
+        case 0:  return normInf_((const T*)src1, src2, (typename Traits::inf_type*)res, len, cn);
+        case 1:  return normL1_((const T*)src1, src2, (typename Traits::l1_type*)res, len, cn);
+        default: return normL2_((const T*)src1, src2, (typename Traits::l2_type*)res, len, cn);
+        }
+    }
+}
+
+template <int NormIdx, int D>
+static int normDiffKernelWrap(const uchar* src1, const uchar* src2, const uchar* src3, uchar* res, int len, int cn)
+{
+    if constexpr (D == CV_Bool) {
+        switch (NormIdx) {
+        case 0:  return normDiffInf_Bool(src1, src2, src3, (int*)res, len, cn);
+        case 1:  return normDiffL1_Bool(src1, src2, src3, (int*)res, len, cn);
+        default: return normDiffL2_Bool(src1, src2, src3, (int*)res, len, cn);
+        }
+    } else {
+        using Traits = NormDepthTraits<D>;
+        using T = NormElemType_t<D>;
+        switch (NormIdx) {
+        case 0:  return normDiffInf_((const T*)src1, (const T*)src2, src3, (typename Traits::inf_type*)res, len, cn);
+        case 1:  return normDiffL1_((const T*)src1, (const T*)src2, src3, (typename Traits::l1_type*)res, len, cn);
+        default: return normDiffL2_((const T*)src1, (const T*)src2, src3, (typename Traits::l2_type*)res, len, cn);
+        }
+    }
+}
+
+template <int N, int D> struct NormKernelOf     { static constexpr NormFunc     value = &normKernelWrap<N, D>; };
+template <int N, int D> struct NormDiffKernelOf { static constexpr NormDiffFunc value = &normDiffKernelWrap<N, D>; };
 
 NormFunc getNormFunc(int normType, int depth)
 {
     CV_INSTRUMENT_REGION();
-
-    static NormFunc normTab[3][CV_DEPTH_MAX] =
-    {
-        {
-            normWrap<uchar, int, normInf_8u>,
-            normWrap<schar, int, normInf_8s>,
-            normWrap<ushort, int, normInf_16u>,
-            normWrap<short, int, normInf_16s>,
-            normWrap<int, unsigned, normInf_32s>,
-            normWrap<float, float, normInf_32f>,
-            normWrap<double, double, normInf_64f>,
-            normWrap<hfloat, float, normInf_16f>,
-            normWrap<bfloat, float, normInf_16bf>,
-            normWrap<uchar, int, normInf_Bool>,
-            normWrap<uint64, uint64, normInf_64u>,
-            normWrap<int64, uint64, normInf_64s>,
-            normWrap<unsigned, unsigned, normInf_32u>,
-            normWrap<fp8_t, float, normInf_8f>,
-            normWrap<fp8a_t, float, normInf_8fnuz>,
-            0
-        },
-        {
-            normWrap<uchar, int, normL1_8u>,
-            normWrap<schar, int, normL1_8s>,
-            normWrap<ushort, int, normL1_16u>,
-            normWrap<short, int, normL1_16s>,
-            normWrap<int, double, normL1_32s>,
-            normWrap<float, double, normL1_32f>,
-            normWrap<double, double, normL1_64f>,
-            normWrap<hfloat, float, normL1_16f>,
-            normWrap<bfloat, float, normL1_16bf>,
-            normWrap<uchar, int, normL1_Bool>,
-            normWrap<uint64, double, normL1_64u>,
-            normWrap<int64, double, normL1_64s>,
-            normWrap<unsigned, double, normL1_32u>,
-            normWrap<fp8_t, float, normL1_8f>,
-            normWrap<fp8a_t, float, normL1_8fnuz>,
-            0
-        },
-        {
-            normWrap<uchar, int, normL2_8u>,
-            normWrap<schar, int, normL2_8s>,
-            normWrap<ushort, double, normL2_16u>,
-            normWrap<short, double, normL2_16s>,
-            normWrap<int, double, normL2_32s>,
-            normWrap<float, double, normL2_32f>,
-            normWrap<double, double, normL2_64f>,
-            normWrap<hfloat, float, normL2_16f>,
-            normWrap<bfloat, float, normL2_16bf>,
-            normWrap<uchar, int, normL2_Bool>,
-            normWrap<uint64, double, normL2_64u>,
-            normWrap<int64, double, normL2_64s>,
-            normWrap<unsigned, double, normL2_32u>,
-            normWrap<fp8_t, float, normL2_8f>,
-            normWrap<fp8a_t, float, normL2_8fnuz>,
-            0
-        }
-    };
-
-    if (normType >= 3 || normType < 0) return nullptr;
-
-    return normTab[normType][depth];
+    return cv::detail::lookupTable2D<NormFunc, 3, CV_DEPTH_CURR_MAX, NormKernelOf>(normType, depth);
 }
 
 NormDiffFunc getNormDiffFunc(int normType, int depth)
 {
-    static NormDiffFunc normDiffTab[3][CV_DEPTH_MAX] =
-    {
-        {
-            normDiffWrap<uchar, int, normDiffInf_8u>,
-            normDiffWrap<schar, int, normDiffInf_8s>,
-            normDiffWrap<ushort, int, normDiffInf_16u>,
-            normDiffWrap<short, int, normDiffInf_16s>,
-            normDiffWrap<int, unsigned, normDiffInf_32s>,
-            normDiffWrap<float, float, normDiffInf_32f>,
-            normDiffWrap<double, double, normDiffInf_64f>,
-            normDiffWrap<hfloat, float, normDiffInf_16f>,
-            normDiffWrap<bfloat, float, normDiffInf_16bf>,
-            normDiffWrap<uchar, int, normDiffInf_Bool>,
-            normDiffWrap<uint64, uint64, normDiffInf_64u>,
-            normDiffWrap<int64, uint64, normDiffInf_64s>,
-            normDiffWrap<unsigned, unsigned, normDiffInf_32u>,
-            normDiffWrap<fp8_t, float, normDiffInf_8f>,
-            normDiffWrap<fp8a_t, float, normDiffInf_8fnuz>,
-            0
-        },
-        {
-            normDiffWrap<uchar, int, normDiffL1_8u>,
-            normDiffWrap<schar, int, normDiffL1_8s>,
-            normDiffWrap<ushort, int, normDiffL1_16u>,
-            normDiffWrap<short, int, normDiffL1_16s>,
-            normDiffWrap<int, double, normDiffL1_32s>,
-            normDiffWrap<float, double, normDiffL1_32f>,
-            normDiffWrap<double, double, normDiffL1_64f>,
-            normDiffWrap<hfloat, float, normDiffL1_16f>,
-            normDiffWrap<bfloat, float, normDiffL1_16bf>,
-            normDiffWrap<uchar, int, normDiffL1_Bool>,
-            normDiffWrap<uint64, double, normDiffL1_64u>,
-            normDiffWrap<int64, double, normDiffL1_64s>,
-            normDiffWrap<unsigned, double, normDiffL1_32u>,
-            normDiffWrap<fp8_t, float, normDiffL1_8f>,
-            normDiffWrap<fp8a_t, float, normDiffL1_8fnuz>,
-            0
-        },
-        {
-            normDiffWrap<uchar, int, normDiffL2_8u>,
-            normDiffWrap<schar, int, normDiffL2_8s>,
-            normDiffWrap<ushort, double, normDiffL2_16u>,
-            normDiffWrap<short, double, normDiffL2_16s>,
-            normDiffWrap<int, double, normDiffL2_32s>,
-            normDiffWrap<float, double, normDiffL2_32f>,
-            normDiffWrap<double, double, normDiffL2_64f>,
-            normDiffWrap<hfloat, float, normDiffL2_16f>,
-            normDiffWrap<bfloat, float, normDiffL2_16bf>,
-            normDiffWrap<uchar, int, normDiffL2_Bool>,
-            normDiffWrap<uint64, double, normDiffL2_64u>,
-            normDiffWrap<int64, double, normDiffL2_64s>,
-            normDiffWrap<unsigned, double, normDiffL2_32u>,
-            normDiffWrap<fp8_t, float, normDiffL2_8f>,
-            normDiffWrap<fp8a_t, float, normDiffL2_8fnuz>,
-            0
-        },
-    };
-    if (normType >= 3 || normType < 0) return nullptr;
-
-    return normDiffTab[normType][depth];
+    return cv::detail::lookupTable2D<NormDiffFunc, 3, CV_DEPTH_CURR_MAX, NormDiffKernelOf>(normType, depth);
 }
 
 #endif // CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY

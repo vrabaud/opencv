@@ -3,6 +3,7 @@
 // of this distribution and at http://opencv.org/license.html.
 
 #include <numeric>
+#include <type_traits>
 #include "precomp.hpp"
 #if CV_AVX512_SKX
 #define CV__SIMD_FORCE_WIDTH 256
@@ -8448,331 +8449,77 @@ bicubicVec(const float* srcx, const float* srcy, int len,
 }
 #endif
 
-static void
-bicubic8uC1(const float* srcx, const float* srcy, int len,
-            const void* src, size_t srcstep, Size size,
-            uint8_t* dst, const float* params,
-            int borderType, uint8_t* borderVal)
+// Unified ImgWarpFunc entry point for bicubic interpolation across (T, CN):
+//  - CN == 2, int16_t, and double always use the scalar bicubicRef implementation;
+//  - uint8_t (CN in {1,3,4}) uses FP16 SIMD when available, else f32 SIMD;
+//  - uint16_t and float (CN in {1,3,4}) use f32 SIMD when CV_SIMD is enabled.
+template <typename T, int CN>
+static void bicubicWarpKernel(const float* srcx, const float* srcy, int len,
+                              const void* src, size_t srcstep, Size size,
+                              void* dst, const float* params,
+                              int borderType, const void* borderVal)
 {
+    T* dst_ = (T*)dst;
+    T* borderVal_ = (T*)borderVal;
+    if constexpr (CN != 2 && std::is_same_v<T, uint8_t>) {
 #if CV_SIMD_FP16
-    bicubicVec<uint8_t, 1, v_float16, v_int16>(srcx, srcy, len, src, srcstep, size,
-                                               dst, params, borderType, borderVal);
+        bicubicVec<uint8_t, CN, v_float16, v_int16>(srcx, srcy, len, src, srcstep, size,
+                                                    dst_, params, borderType, borderVal_);
 #elif CV_SIMD
-    bicubicVec<uint8_t, 1, v_float32, v_int32>(srcx, srcy, len, src, srcstep, size,
-                                               dst, params, borderType, borderVal);
+        bicubicVec<uint8_t, CN, v_float32, v_int32>(srcx, srcy, len, src, srcstep, size,
+                                                    dst_, params, borderType, borderVal_);
 #else
-    bicubicRef<uint8_t, 1>(srcx, srcy, len, src, srcstep, size,
-                           dst, params, borderType, borderVal);
+        bicubicRef<uint8_t, CN>(srcx, srcy, len, src, srcstep, size,
+                                dst_, params, borderType, borderVal_);
 #endif
-}
-
-static void
-bicubic8uC2(const float* srcx, const float* srcy, int len,
-            const void* src, size_t srcstep, Size size,
-            uint8_t* dst, const float* params,
-            int borderType, uint8_t* borderVal)
-{
-    bicubicRef<uint8_t, 2>(srcx, srcy, len, src, srcstep, size,
-                           dst, params, borderType, borderVal);
-}
-
-static void
-bicubic8uC3(const float* srcx, const float* srcy, int len,
-            const void* src, size_t srcstep, Size size,
-            uint8_t* dst, const float* params,
-            int borderType, uint8_t* borderVal)
-{
-#if CV_SIMD_FP16
-    bicubicVec<uint8_t, 3, v_float16, v_int16>(srcx, srcy, len, src, srcstep, size,
-                                               dst, params, borderType, borderVal);
-#elif CV_SIMD
-    bicubicVec<uint8_t, 3, v_float32, v_int32>(srcx, srcy, len, src, srcstep, size,
-                                               dst, params, borderType, borderVal);
-#else
-    bicubicRef<uint8_t, 3>(srcx, srcy, len, src, srcstep, size,
-                           dst, params, borderType, borderVal);
-#endif
-}
-
-static void
-bicubic8uC4(const float* srcx, const float* srcy, int len,
-            const void* src, size_t srcstep, Size size,
-            uint8_t* dst, const float* params,
-            int borderType, uint8_t* borderVal)
-{
-#if CV_SIMD_FP16
-    bicubicVec<uint8_t, 4, v_float16, v_int16>(srcx, srcy, len, src, srcstep, size,
-                                                    dst, params, borderType, borderVal);
-#elif CV_SIMD
-    bicubicVec<uint8_t, 4, v_float32, v_int32>(srcx, srcy, len, src, srcstep, size,
-                                                    dst, params, borderType, borderVal);
-#else
-    bicubicRef<uint8_t, 4>(srcx, srcy, len, src, srcstep, size,
-                                dst, params, borderType, borderVal);
-#endif
-}
-
-static void
-bicubic16uC1(const float* srcx, const float* srcy, int len,
-            const void* src, size_t srcstep, Size size,
-            uint16_t* dst, const float* params,
-            int borderType, uint16_t* borderVal)
-{
+    } else if constexpr (CN != 2 && std::is_same_v<T, uint16_t>) {
 #if CV_SIMD
-    bicubicVec<uint16_t, 1, v_float32, v_int32>(srcx, srcy, len, src, srcstep, size,
-                                                    dst, params, borderType, borderVal);
+        bicubicVec<uint16_t, CN, v_float32, v_int32>(srcx, srcy, len, src, srcstep, size,
+                                                     dst_, params, borderType, borderVal_);
 #else
-    bicubicRef<uint16_t, 1>(srcx, srcy, len, src, srcstep, size,
-                                dst, params, borderType, borderVal);
+        bicubicRef<uint16_t, CN>(srcx, srcy, len, src, srcstep, size,
+                                 dst_, params, borderType, borderVal_);
 #endif
-}
-
-static void
-bicubic16uC2(const float* srcx, const float* srcy, int len,
-             const void* src, size_t srcstep, Size size,
-             uint16_t* dst, const float* params,
-             int borderType, uint16_t* borderVal)
-{
-    bicubicRef<uint16_t, 2>(srcx, srcy, len, src, srcstep, size,
-                            dst, params, borderType, borderVal);
-}
-
-static void
-bicubic16uC3(const float* srcx, const float* srcy, int len,
-            const void* src, size_t srcstep, Size size,
-             uint16_t* dst, const float* params,
-            int borderType, uint16_t* borderVal)
-{
+    } else if constexpr (CN != 2 && std::is_same_v<T, float>) {
 #if CV_SIMD
-    bicubicVec<uint16_t, 3, v_float32, v_int32>(srcx, srcy, len, src, srcstep, size,
-                                                    dst, params, borderType, borderVal);
+        bicubicVec<float, CN, v_float32, v_float32>(srcx, srcy, len, src, srcstep, size,
+                                                    dst_, params, borderType, borderVal_);
 #else
-    bicubicRef<uint16_t, 3>(srcx, srcy, len, src, srcstep, size,
-                                dst, params, borderType, borderVal);
+        bicubicRef<float, CN>(srcx, srcy, len, src, srcstep, size,
+                              dst_, params, borderType, borderVal_);
 #endif
+    } else {
+        bicubicRef<T, CN>(srcx, srcy, len, src, srcstep, size,
+                          dst_, params, borderType, borderVal_);
+    }
 }
 
-static void
-bicubic16uC4(const float* srcx, const float* srcy, int len,
-            const void* src, size_t srcstep, Size size,
-             uint16_t* dst, const float* params,
-            int borderType, uint16_t* borderVal)
+// Select the 1..4 channel bicubic kernel for element type T.
+template <typename T>
+static CV_ALWAYS_INLINE ImgWarpFunc getBicubicWarpCnFunc(int cn)
 {
-#if CV_SIMD
-    bicubicVec<uint16_t, 4, v_float32, v_int32>(srcx, srcy, len, src, srcstep, size,
-                                                    dst, params, borderType, borderVal);
-#else
-    bicubicRef<uint16_t, 4>(srcx, srcy, len, src, srcstep, size,
-                                dst, params, borderType, borderVal);
-#endif
+    switch (cn) {
+    case 1: return bicubicWarpKernel<T, 1>;
+    case 2: return bicubicWarpKernel<T, 2>;
+    case 3: return bicubicWarpKernel<T, 3>;
+    case 4: return bicubicWarpKernel<T, 4>;
+    default: return nullptr;
+    }
 }
 
-static void
-bicubic16sC1(const float* srcx, const float* srcy, int len,
-             const void* src, size_t srcstep, Size size,
-             int16_t* dst, const float* params,
-             int borderType, int16_t* borderVal)
-{
-    bicubicRef<int16_t, 1>(srcx, srcy, len, src, srcstep, size,
-                            dst, params, borderType, borderVal);
-}
-
-static void
-bicubic16sC2(const float* srcx, const float* srcy, int len,
-             const void* src, size_t srcstep, Size size,
-             int16_t* dst, const float* params,
-             int borderType, int16_t* borderVal)
-{
-    bicubicRef<int16_t, 2>(srcx, srcy, len, src, srcstep, size,
-                            dst, params, borderType, borderVal);
-}
-
-static void
-bicubic16sC3(const float* srcx, const float* srcy, int len,
-             const void* src, size_t srcstep, Size size,
-             int16_t* dst, const float* params,
-             int borderType, int16_t* borderVal)
-{
-    bicubicRef<int16_t, 3>(srcx, srcy, len, src, srcstep, size,
-                            dst, params, borderType, borderVal);
-}
-
-static void
-bicubic16sC4(const float* srcx, const float* srcy, int len,
-             const void* src, size_t srcstep, Size size,
-             int16_t* dst, const float* params,
-             int borderType, int16_t* borderVal)
-{
-    bicubicRef<int16_t, 4>(srcx, srcy, len, src, srcstep, size,
-                            dst, params, borderType, borderVal);
-}
-
-static void
-bicubic32fC1(const float* srcx, const float* srcy, int len,
-             const void* src, size_t srcstep, Size size,
-             float* dst, const float* params,
-             int borderType, float* borderVal)
-{
-#if CV_SIMD
-    bicubicVec<float, 1, v_float32, v_float32>(srcx, srcy, len, src, srcstep, size,
-                                                      dst, params, borderType, borderVal);
-#else
-    bicubicRef<float, 1>(srcx, srcy, len, src, srcstep, size,
-                                dst, params, borderType, borderVal);
-#endif
-}
-
-static void
-bicubic32fC2(const float* srcx, const float* srcy, int len,
-             const void* src, size_t srcstep, Size size,
-             float* dst, const float* params,
-             int borderType, float* borderVal)
-{
-    bicubicRef<float, 2>(srcx, srcy, len, src, srcstep, size,
-                                dst, params, borderType, borderVal);
-}
-
-static void
-bicubic32fC3(const float* srcx, const float* srcy, int len,
-             const void* src, size_t srcstep, Size size,
-             float* dst, const float* params,
-             int borderType, float* borderVal)
-{
-#if CV_SIMD
-    bicubicVec<float, 3, v_float32, v_float32>(srcx, srcy, len, src, srcstep, size,
-                                                      dst, params, borderType, borderVal);
-#else
-    bicubicRef<float, 3>(srcx, srcy, len, src, srcstep, size,
-                                dst, params, borderType, borderVal);
-#endif
-}
-
-static void
-bicubic32fC4(const float* srcx, const float* srcy, int len,
-             const void* src, size_t srcstep, Size size,
-             float* dst, const float* params,
-             int borderType, float* borderVal)
-{
-#if CV_SIMD
-    bicubicVec<float, 4, v_float32, v_float32>(srcx, srcy, len, src, srcstep, size,
-                                                      dst, params, borderType, borderVal);
-#else
-    bicubicRef<float, 4>(srcx, srcy, len, src, srcstep, size,
-                                dst, params, borderType, borderVal);
-#endif
-}
-
-static void
-bicubic64fC1(const float* srcx, const float* srcy, int len,
-             const void* src, size_t srcstep, Size size,
-             double* dst, const float* params,
-             int borderType, double* borderVal)
-{
-    bicubicRef<double, 1>(srcx, srcy, len, src, srcstep, size,
-                            dst, params, borderType, borderVal);
-}
-
-static void
-bicubic64fC2(const float* srcx, const float* srcy, int len,
-             const void* src, size_t srcstep, Size size,
-             double* dst, const float* params,
-             int borderType, double* borderVal)
-{
-    bicubicRef<double, 2>(srcx, srcy, len, src, srcstep, size,
-                            dst, params, borderType, borderVal);
-}
-
-static void
-bicubic64fC3(const float* srcx, const float* srcy, int len,
-             const void* src, size_t srcstep, Size size,
-             double* dst, const float* params,
-             int borderType, double* borderVal)
-{
-    bicubicRef<double, 3>(srcx, srcy, len, src, srcstep, size,
-                            dst, params, borderType, borderVal);
-}
-
-static void
-bicubic64fC4(const float* srcx, const float* srcy, int len,
-             const void* src, size_t srcstep, Size size,
-             double* dst, const float* params,
-             int borderType, double* borderVal)
-{
-    bicubicRef<double, 4>(srcx, srcy, len, src, srcstep, size,
-                            dst, params, borderType, borderVal);
-}
-
-}
-
-template<typename T, void (*fn)(const float*, const float*, int, const void*, size_t, Size, T*, const float*, int, T*)>
-static void bicubicWarpWrap(const float* x, const float* y, int len, const void* src, size_t srcstep, Size srcsize, void* dst, const float* coeffs, int flags, const void* fillval)
-{
-    fn(x, y, len, src, srcstep, srcsize, (T*)dst, coeffs, flags, (T*)fillval);
 }
 
 ImgWarpFunc getBicubicWarpFunc_(int type)
 {
-    if (type == CV_8UC1) {
-        return bicubicWarpWrap<uint8_t, bicubic8uC1>;
+    int cn = CV_MAT_CN(type);
+    switch (CV_MAT_DEPTH(type)) {
+    case CV_8U:  return getBicubicWarpCnFunc<uint8_t>(cn);
+    case CV_16U: return getBicubicWarpCnFunc<uint16_t>(cn);
+    case CV_16S: return getBicubicWarpCnFunc<int16_t>(cn);
+    case CV_32F: return getBicubicWarpCnFunc<float>(cn);
+    case CV_64F: return getBicubicWarpCnFunc<double>(cn);
+    default:     return nullptr;
     }
-    if (type == CV_8UC2) {
-        return bicubicWarpWrap<uint8_t, bicubic8uC2>;
-    }
-    if (type == CV_8UC3) {
-        return bicubicWarpWrap<uint8_t, bicubic8uC3>;
-    }
-    if (type == CV_8UC4) {
-        return bicubicWarpWrap<uint8_t, bicubic8uC4>;
-    }
-    if (type == CV_16UC1) {
-        return bicubicWarpWrap<uint16_t, bicubic16uC1>;
-    }
-    if (type == CV_16UC2) {
-        return bicubicWarpWrap<uint16_t, bicubic16uC2>;
-    }
-    if (type == CV_16UC3) {
-        return bicubicWarpWrap<uint16_t, bicubic16uC3>;
-    }
-    if (type == CV_16UC4) {
-        return bicubicWarpWrap<uint16_t, bicubic16uC4>;
-    }
-    if (type == CV_16SC1) {
-        return bicubicWarpWrap<int16_t, bicubic16sC1>;
-    }
-    if (type == CV_16SC2) {
-        return bicubicWarpWrap<int16_t, bicubic16sC2>;
-    }
-    if (type == CV_16SC3) {
-        return bicubicWarpWrap<int16_t, bicubic16sC3>;
-    }
-    if (type == CV_16SC4) {
-        return bicubicWarpWrap<int16_t, bicubic16sC4>;
-    }
-    if (type == CV_32FC1) {
-        return bicubicWarpWrap<float, bicubic32fC1>;
-    }
-    if (type == CV_32FC2) {
-        return bicubicWarpWrap<float, bicubic32fC2>;
-    }
-    if (type == CV_32FC3) {
-        return bicubicWarpWrap<float, bicubic32fC3>;
-    }
-    if (type == CV_32FC4) {
-        return bicubicWarpWrap<float, bicubic32fC4>;
-    }
-    if (type == CV_64FC1) {
-        return bicubicWarpWrap<double, bicubic64fC1>;
-    }
-    if (type == CV_64FC2) {
-        return bicubicWarpWrap<double, bicubic64fC2>;
-    }
-    if (type == CV_64FC3) {
-        return bicubicWarpWrap<double, bicubic64fC3>;
-    }
-    if (type == CV_64FC4) {
-        return bicubicWarpWrap<double, bicubic64fC4>;
-    }
-    return (ImgWarpFunc)nullptr;
 }
 
 #endif // CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY
