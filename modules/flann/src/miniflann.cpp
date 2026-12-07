@@ -1,5 +1,7 @@
 #include "precomp.hpp"
 
+#include <atomic>
+
 #define MINIFLANN_SUPPORT_EXOTIC_DISTANCE_TYPES 0
 
 static cvflann::IndexParams& get_params(const cv::flann::IndexParams& p)
@@ -285,8 +287,23 @@ LshIndexParams::LshIndexParams(int table_number, int key_size, int multi_probe_l
     p["multi_probe_level"] = multi_probe_level;
 }
 
+namespace {
+typedef bool (*FlannLoadFn)(Index*, const String&);
+std::atomic<FlannLoadFn> g_flann_load_fn{nullptr};
+
+bool callIndexLoad_(Index* idx, const String& fn)
+{
+    struct Access : Index
+    {
+        static bool run(Index* p, const String& s) { return (p->*&Access::load_)(s); }
+    };
+    return Access::run(idx, fn);
+}
+} // namespace
+
 SavedIndexParams::SavedIndexParams(const String& _filename)
 {
+    g_flann_load_fn.store(&callIndexLoad_, std::memory_order_relaxed);
     String filename = _filename;
     ::cvflann::IndexParams& p = get_params(*this);
 
@@ -398,7 +415,9 @@ void Index::build(InputArray _data, const IndexParams& params, flann_distance_t 
     algo = getParam<flann_algorithm_t>(params, "algorithm", FLANN_INDEX_LINEAR);
     if( algo == FLANN_INDEX_SAVED )
     {
-        load_(getParam<String>(params, "filename", String()));
+        FlannLoadFn loadFn = g_flann_load_fn.load(std::memory_order_relaxed);
+        CV_Assert(loadFn != nullptr);
+        loadFn(this, getParam<String>(params, "filename", String()));
         return;
     }
 
@@ -809,6 +828,7 @@ bool loadIndex(Index* index0, void*& index, const Mat& data, FILE* fin, const Di
 
 bool Index::load(InputArray _data, const String& filename)
 {
+    g_flann_load_fn.store(&callIndexLoad_, std::memory_order_relaxed);
     release();
 
     // Index may reuse 'data' during search, need to keep it alive
