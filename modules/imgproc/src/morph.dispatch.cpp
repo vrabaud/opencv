@@ -87,10 +87,24 @@ Ptr<BaseFilter> getMorphologyFilter(int op, int type, InputArray _kernel, Point 
 }
 
 
-Ptr<FilterEngine> createMorphologyFilter(
+namespace detail {
+struct MorphOps {
+    Ptr<BaseRowFilter> (*row)(int op, int type, int ksize, int anchor);
+    Ptr<BaseColumnFilter> (*col)(int op, int type, int ksize, int anchor);
+    Ptr<BaseFilter> (*f2d)(int op, int type, InputArray kernel, Point anchor);
+};
+
+static constexpr MorphOps kDynamicMorphOps = {
+    &getMorphologyRowFilter,
+    &getMorphologyColumnFilter,
+    &getMorphologyFilter,
+};
+}  // namespace detail
+
+static Ptr<FilterEngine> createMorphologyFilterImpl(
         int op, int type, InputArray _kernel,
         Point anchor, int _rowBorderType, int _columnBorderType,
-        const Scalar& _borderValue)
+        const Scalar& _borderValue, const detail::MorphOps& ops)
 {
     Mat kernel = _kernel.getMat();
     anchor = normalizeAnchor(anchor, kernel.size());
@@ -102,11 +116,11 @@ Ptr<FilterEngine> createMorphologyFilter(
     if( countNonZero(kernel) == kernel.rows*kernel.cols )
     {
         // rectangular structuring element
-        rowFilter = getMorphologyRowFilter(op, type, kernel.cols, anchor.x);
-        columnFilter = getMorphologyColumnFilter(op, type, kernel.rows, anchor.y);
+        rowFilter = ops.row(op, type, kernel.cols, anchor.x);
+        columnFilter = ops.col(op, type, kernel.rows, anchor.y);
     }
     else
-        filter2D = getMorphologyFilter(op, type, kernel, anchor);
+        filter2D = ops.f2d(op, type, kernel, anchor);
 
     Scalar borderValue = _borderValue;
     if( (_rowBorderType == BORDER_CONSTANT || _columnBorderType == BORDER_CONSTANT) &&
@@ -130,6 +144,13 @@ Ptr<FilterEngine> createMorphologyFilter(
 
     return makePtr<FilterEngine>(filter2D, rowFilter, columnFilter, Ptr<BaseRowColumnFilter>(),
                                  type, type, type, _rowBorderType, _columnBorderType, borderValue );
+}
+
+Ptr<FilterEngine> createMorphologyFilter(
+        int op, int type, InputArray _kernel,
+        Point anchor, int _rowBorderType, int _columnBorderType,
+        const Scalar& _borderValue) {
+    return createMorphologyFilterImpl(op, type, _kernel, anchor, _rowBorderType, _columnBorderType, _borderValue, detail::kDynamicMorphOps);
 }
 
 
@@ -484,12 +505,13 @@ static void ocvMorph(int op, int src_type, int dst_type,
                      int roi_width2, int roi_height2, int roi_x2, int roi_y2,
                      int kernel_type, uchar * kernel_data, size_t kernel_step,
                      int kernel_width, int kernel_height, int anchor_x, int anchor_y,
-                     int borderType, const double borderValue[4], int iterations)
+                     int borderType, const double borderValue[4], int iterations,
+                     const detail::MorphOps& ops)
 {
     Mat kernel(Size(kernel_width, kernel_height), kernel_type, kernel_data, kernel_step);
     Point anchor(anchor_x, anchor_y);
     Vec<double, 4> borderVal(borderValue);
-    Ptr<FilterEngine> f = createMorphologyFilter(op, src_type, kernel, anchor, borderType, borderType, borderVal);
+    Ptr<FilterEngine> f = createMorphologyFilterImpl(op, src_type, kernel, anchor, borderType, borderType, borderVal, ops);
     Mat src(Size(width, height), src_type, src_data, src_step);
     Mat dst(Size(width, height), dst_type, dst_data, dst_step);
     {
@@ -519,7 +541,7 @@ CV_DEPRECATED Ptr<Morph> Morph::create(int , int , int , int , int ,
                                 int , bool , bool )  { return Ptr<hal::Morph>(); }
 
 
-void morph(int op, int src_type, int dst_type,
+static void morphImpl(int op, int src_type, int dst_type,
            uchar * src_data, size_t src_step,
            uchar * dst_data, size_t dst_step,
            int width, int height,
@@ -527,7 +549,8 @@ void morph(int op, int src_type, int dst_type,
            int roi_width2, int roi_height2, int roi_x2, int roi_y2,
            int kernel_type, uchar * kernel_data, size_t kernel_step,
            int kernel_width, int kernel_height, int anchor_x, int anchor_y,
-           int borderType, const double borderValue[4], int iterations, bool isSubmatrix)
+           int borderType, const double borderValue[4], int iterations, bool isSubmatrix,
+           const detail::MorphOps& ops)
 {
     {
         bool res = halMorph(op, src_type, dst_type, src_data, src_step, dst_data, dst_step, width, height,
@@ -552,7 +575,24 @@ void morph(int op, int src_type, int dst_type,
              roi_width2, roi_height2, roi_x2, roi_y2,
              kernel_type, kernel_data, kernel_step,
              kernel_width, kernel_height, anchor_x, anchor_y,
-             borderType, borderValue, iterations);
+             borderType, borderValue, iterations, ops);
+}
+
+void morph(int op, int src_type, int dst_type,
+           uchar * src_data, size_t src_step,
+           uchar * dst_data, size_t dst_step,
+           int width, int height,
+           int roi_width, int roi_height, int roi_x, int roi_y,
+           int roi_width2, int roi_height2, int roi_x2, int roi_y2,
+           int kernel_type, uchar * kernel_data, size_t kernel_step,
+           int kernel_width, int kernel_height, int anchor_x, int anchor_y,
+           int borderType, const double borderValue[4], int iterations, bool isSubmatrix)
+{
+    morphImpl(op, src_type, dst_type, src_data, src_step, dst_data, dst_step, width, height,
+              roi_width, roi_height, roi_x, roi_y, roi_width2, roi_height2, roi_x2, roi_y2,
+              kernel_type, kernel_data, kernel_step, kernel_width, kernel_height,
+              anchor_x, anchor_y, borderType, borderValue, iterations, isSubmatrix,
+              detail::kDynamicMorphOps);
 }
 
 } // cv::hal
@@ -981,7 +1021,8 @@ static bool ocl_morphOp(InputArray _src, OutputArray _dst, InputArray _kernel,
 static void morphOp( int op, InputArray _src, OutputArray _dst,
                      InputArray _kernel,
                      Point anchor, int iterations,
-                     int borderType, const Scalar& borderValue )
+                     int borderType, const Scalar& borderValue,
+                     const detail::MorphOps& ops )
 {
     CV_INSTRUMENT_REGION();
 
@@ -1036,7 +1077,7 @@ static void morphOp( int op, InputArray _src, OutputArray _dst,
         dst.locateROI(d_wsz, d_ofs);
     }
 
-    hal::morph(op, src.type(), dst.type(),
+    hal::morphImpl(op, src.type(), dst.type(),
                src.data, src.step,
                dst.data, dst.step,
                src.cols, src.rows,
@@ -1044,7 +1085,7 @@ static void morphOp( int op, InputArray _src, OutputArray _dst,
                d_wsz.width, d_wsz.height, d_ofs.x, d_ofs.y,
                kernel.type(), kernel.data, kernel.step, kernel.cols, kernel.rows, anchor.x, anchor.y,
                borderType, borderValue.val, iterations,
-               (src.isSubmatrix() && !isolated));
+               (src.isSubmatrix() && !isolated), ops);
 }
 
 void erode( InputArray src, OutputArray dst, InputArray kernel,
@@ -1055,7 +1096,7 @@ void erode( InputArray src, OutputArray dst, InputArray kernel,
 
     CV_Assert(!src.empty());
 
-    morphOp( MORPH_ERODE, src, dst, kernel, anchor, iterations, borderType, borderValue );
+    morphOp( MORPH_ERODE, src, dst, kernel, anchor, iterations, borderType, borderValue, detail::kDynamicMorphOps );
 }
 
 
@@ -1067,7 +1108,7 @@ void dilate( InputArray src, OutputArray dst, InputArray kernel,
 
     CV_Assert(!src.empty());
 
-    morphOp( MORPH_DILATE, src, dst, kernel, anchor, iterations, borderType, borderValue );
+    morphOp( MORPH_DILATE, src, dst, kernel, anchor, iterations, borderType, borderValue, detail::kDynamicMorphOps );
 }
 
 #ifdef HAVE_OPENCL
@@ -1273,9 +1314,19 @@ static void morphHitMiss_(const Mat& src, Mat& dst, const Mat& kernel,
     bitwise_and(e1, e2, dst);
 }
 
-void morphologyEx( InputArray _src, OutputArray _dst, int op,
-                       InputArray _kernel, Point anchor, int iterations,
-                       int borderType, const Scalar& borderValue )
+namespace detail {
+using MorphSubFn = void (*)(InputArray, InputArray, OutputArray, int);
+using MorphHitMissFn = void (*)(const Mat&, Mat&, const Mat&, Point, int, int, const Scalar&);
+
+static void morphSubDynamic_(InputArray a, InputArray b, OutputArray c, int dtype) {
+    subtract(a, b, c, noArray(), dtype);
+}
+
+static void morphologyExImpl(InputArray _src, OutputArray _dst, int op,
+                             InputArray _kernel, Point anchor, int iterations,
+                             int borderType, const Scalar& borderValue,
+                             const MorphOps& erodeOps, const MorphOps& dilateOps,
+                             MorphSubFn subFn, MorphHitMissFn hitMissFn)
 {
     CV_INSTRUMENT_REGION();
 
@@ -1307,44 +1358,56 @@ void morphologyEx( InputArray _src, OutputArray _dst, int op,
     switch( op )
     {
     case MORPH_ERODE:
-        erode( src, dst, kernel, anchor, iterations, borderType, borderValue );
+        cv::morphOp(MORPH_ERODE, src, dst, kernel, anchor, iterations, borderType, borderValue , erodeOps);
         break;
     case MORPH_DILATE:
-        dilate( src, dst, kernel, anchor, iterations, borderType, borderValue );
+        cv::morphOp(MORPH_DILATE, src, dst, kernel, anchor, iterations, borderType, borderValue , dilateOps);
         break;
     case MORPH_OPEN:
-        erode( src, dst, kernel, anchor, iterations, borderType, borderValue );
-        dilate( dst, dst, kernel, anchor, iterations, borderType, borderValue );
+        cv::morphOp(MORPH_ERODE, src, dst, kernel, anchor, iterations, borderType, borderValue , erodeOps);
+        cv::morphOp(MORPH_DILATE, dst, dst, kernel, anchor, iterations, borderType, borderValue , dilateOps);
         break;
     case MORPH_CLOSE:
-        dilate( src, dst, kernel, anchor, iterations, borderType, borderValue );
-        erode( dst, dst, kernel, anchor, iterations, borderType, borderValue );
+        cv::morphOp(MORPH_DILATE, src, dst, kernel, anchor, iterations, borderType, borderValue , dilateOps);
+        cv::morphOp(MORPH_ERODE, dst, dst, kernel, anchor, iterations, borderType, borderValue , erodeOps);
         break;
     case MORPH_GRADIENT:
-        erode( src, temp, kernel, anchor, iterations, borderType, borderValue );
-        dilate( src, dst, kernel, anchor, iterations, borderType, borderValue );
-        subtract( dst, temp, dst );
+        cv::morphOp(MORPH_ERODE, src, temp, kernel, anchor, iterations, borderType, borderValue , erodeOps);
+        cv::morphOp(MORPH_DILATE, src, dst, kernel, anchor, iterations, borderType, borderValue , dilateOps);
+        subFn(dst, temp, dst, -1);
         break;
     case MORPH_TOPHAT:
         if( src.data != dst.data )
             temp = dst;
-        erode( src, temp, kernel, anchor, iterations, borderType, borderValue );
-        dilate( temp, temp, kernel, anchor, iterations, borderType, borderValue );
-        subtract( src, temp, dst );
+        cv::morphOp(MORPH_ERODE, src, temp, kernel, anchor, iterations, borderType, borderValue , erodeOps);
+        cv::morphOp(MORPH_DILATE, temp, temp, kernel, anchor, iterations, borderType, borderValue , dilateOps);
+        subFn(src, temp, dst, -1);
         break;
     case MORPH_BLACKHAT:
         if( src.data != dst.data )
             temp = dst;
-        dilate( src, temp, kernel, anchor, iterations, borderType, borderValue );
-        erode( temp, temp, kernel, anchor, iterations, borderType, borderValue );
-        subtract( temp, src, dst );
+        cv::morphOp(MORPH_DILATE, src, temp, kernel, anchor, iterations, borderType, borderValue , dilateOps);
+        cv::morphOp(MORPH_ERODE, temp, temp, kernel, anchor, iterations, borderType, borderValue , erodeOps);
+        subFn(temp, src, dst, -1);
         break;
     case MORPH_HITMISS:
-        morphHitMiss_(src, dst, kernel, anchor, iterations, borderType, borderValue);
+        if (!hitMissFn)
+            CV_Error(cv::Error::StsNotImplemented, "Unsupported data type for MORPH_HITMISS");
+        hitMissFn(src, dst, kernel, anchor, iterations, borderType, borderValue);
         break;
     default:
         CV_Error( cv::Error::StsBadArg, "unknown morphological operation" );
     }
+}
+} // namespace detail
+
+void morphologyEx( InputArray _src, OutputArray _dst, int op,
+                   InputArray _kernel, Point anchor, int iterations,
+                   int borderType, const Scalar& borderValue )
+{
+    detail::morphologyExImpl(_src, _dst, op, _kernel, anchor, iterations, borderType, borderValue,
+                             detail::kDynamicMorphOps, detail::kDynamicMorphOps,
+                             &detail::morphSubDynamic_, &cv::morphHitMiss_);
 }
 
 } // namespace cv

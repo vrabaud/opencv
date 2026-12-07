@@ -323,12 +323,43 @@ static bool createBitExactKernel_32S(const Mat& kernel, Mat& kernel_dst, int bit
     return true;
 }
 
-Ptr<FilterEngine> createSeparableLinearFilter(
+namespace detail {
+struct SepLinearOps {
+    Ptr<BaseRowFilter> (*row)(int srcType, int bufType, InputArray kernel, int anchor, int symmetryType);
+    Ptr<BaseColumnFilter> (*col)(int bufType, int dstType, InputArray kernel, int anchor, int symmetryType, double delta, int bits);
+};
+
+struct Filter2DOps {
+    Ptr<BaseFilter> (*f2d)(int srcType, int dstType, InputArray kernel, Point anchor, double delta, int bits);
+    void (*dftAdd)(int corrDepth, InputArray a, InputArray b, OutputArray c);
+    void (*dftCvt)(const Mat& src, OutputArray dst);
+};
+
+static void dftAddDynamic_(int, InputArray a, InputArray b, OutputArray c) {
+    add(a, b, c);
+}
+static void dftCvtDynamic_(const Mat& src, OutputArray dst) {
+    src.convertTo(dst, dst.type());
+}
+
+static constexpr SepLinearOps kDynamicSepOps = {
+    &getLinearRowFilter,
+    &getLinearColumnFilter,
+};
+static constexpr Filter2DOps kDynamicFilter2DOps = {
+    &getLinearFilter,
+    &dftAddDynamic_,
+    &dftCvtDynamic_,
+};
+}  // namespace detail
+
+static Ptr<FilterEngine> createSeparableLinearFilterImpl(
         int _srcType, int _dstType,
         InputArray __rowKernel, InputArray __columnKernel,
         Point _anchor, double _delta,
         int _rowBorderType, int _columnBorderType,
-        const Scalar& _borderValue)
+        const Scalar& _borderValue,
+        const detail::SepLinearOps& ops)
 {
     Mat _rowKernel = __rowKernel.getMat(), _columnKernel = __columnKernel.getMat();
     _srcType = CV_MAT_TYPE(_srcType);
@@ -394,13 +425,22 @@ Ptr<FilterEngine> createSeparableLinearFilter(
     }
 
     int _bufType = CV_MAKETYPE(bdepth, cn);
-    Ptr<BaseRowFilter> _rowFilter = getLinearRowFilter(
+    Ptr<BaseRowFilter> _rowFilter = ops.row(
         _srcType, _bufType, rowKernel, _anchor.x, rtype);
-    Ptr<BaseColumnFilter> _columnFilter = getLinearColumnFilter(
+    Ptr<BaseColumnFilter> _columnFilter = ops.col(
         _bufType, _dstType, columnKernel, _anchor.y, ctype, _delta, bits );
 
     return Ptr<FilterEngine>( new FilterEngine(Ptr<BaseFilter>(), _rowFilter, _columnFilter,  Ptr<BaseRowColumnFilter>(),
         _srcType, _dstType, _bufType, _rowBorderType, _columnBorderType, _borderValue ));
+}
+
+Ptr<FilterEngine> createSeparableLinearFilter(
+        int _srcType, int _dstType,
+        InputArray __rowKernel, InputArray __columnKernel,
+        Point _anchor, double _delta,
+        int _rowBorderType, int _columnBorderType,
+        const Scalar& _borderValue) {
+    return createSeparableLinearFilterImpl(_srcType, _dstType, __rowKernel, __columnKernel, _anchor, _delta, _rowBorderType, _columnBorderType, _borderValue, detail::kDynamicSepOps);
 }
 
 
@@ -1144,12 +1184,13 @@ Ptr<cv::BaseFilter> getLinearFilter(
 }
 
 
-Ptr<cv::FilterEngine> createLinearFilter(
+static Ptr<cv::FilterEngine> createLinearFilterImpl(
         int _srcType, int _dstType,
         InputArray filter_kernel,
         Point _anchor, double _delta,
         int _rowBorderType, int _columnBorderType,
-        const Scalar& _borderValue)
+        const Scalar& _borderValue,
+        const detail::Filter2DOps& ops)
 {
     Mat _kernel = filter_kernel.getMat();
     _srcType = CV_MAT_TYPE(_srcType);
@@ -1169,12 +1210,21 @@ Ptr<cv::FilterEngine> createLinearFilter(
         _kernel.convertTo(kernel, CV_32S, 1 << bits);
     }*/
 
-    Ptr<BaseFilter> _filter2D = getLinearFilter(_srcType, _dstType,
+    Ptr<BaseFilter> _filter2D = ops.f2d(_srcType, _dstType,
         kernel, _anchor, _delta, bits);
 
     return makePtr<FilterEngine>(_filter2D, Ptr<BaseRowFilter>(),
         Ptr<BaseColumnFilter>(), Ptr<BaseRowColumnFilter>(), _srcType, _dstType, _srcType,
         _rowBorderType, _columnBorderType, _borderValue );
+}
+
+Ptr<cv::FilterEngine> createLinearFilter(
+        int _srcType, int _dstType,
+        InputArray filter_kernel,
+        Point _anchor, double _delta,
+        int _rowBorderType, int _columnBorderType,
+        const Scalar& _borderValue) {
+    return createLinearFilterImpl(_srcType, _dstType, filter_kernel, _anchor, _delta, _rowBorderType, _columnBorderType, _borderValue, detail::kDynamicFilter2DOps);
 }
 
 
@@ -1249,7 +1299,8 @@ static bool dftFilter2D(int stype, int dtype, int kernel_type,
                         uchar * kernel_data, size_t kernel_step,
                         int kernel_width, int kernel_height,
                         int anchor_x, int anchor_y,
-                        double delta, int borderType)
+                        double delta, int borderType,
+                        const detail::Filter2DOps& ops)
 {
     {
         int sdepth = CV_MAT_DEPTH(stype);
@@ -1292,9 +1343,9 @@ static bool dftFilter2D(int stype, int dtype, int kernel_type,
             temp.create(Size(width, height), CV_MAKETYPE(corrDepth, dst_channels));
         }
         crossCorr(src, kernel, temp, anchor, 0, borderType);
-        add(temp, delta, temp);
+        ops.dftAdd(corrDepth, temp, delta, temp);
         if (temp.data != dst_data) {
-            temp.convertTo(dst, dst.type());
+            ops.dftCvt(temp, dst);
         }
     } else {
         if (src_data != dst_data)
@@ -1317,12 +1368,12 @@ static void ocvFilter2D(int stype, int dtype, int kernel_type,
                         uchar * kernel_data, size_t kernel_step,
                         int kernel_width, int kernel_height,
                         int anchor_x, int anchor_y,
-                        double delta, int borderType)
+                        double delta, int borderType,
+                        const detail::Filter2DOps& ops)
 {
     int borderTypeValue = borderType & ~BORDER_ISOLATED;
     Mat kernel = Mat(Size(kernel_width, kernel_height), kernel_type, kernel_data, kernel_step);
-    Ptr<FilterEngine> f = createLinearFilter(stype, dtype, kernel, Point(anchor_x, anchor_y), delta,
-                                             borderTypeValue);
+    Ptr<FilterEngine> f = createLinearFilterImpl(stype, dtype, kernel, Point(anchor_x, anchor_y), delta, borderTypeValue, borderTypeValue, Scalar(), ops);
     Mat src(Size(width, height), stype, src_data, src_step);
     Mat dst(Size(width, height), dtype, dst_data, dst_step);
     f->apply(src, dst, Size(full_width, full_height), Point(offset_x, offset_y));
@@ -1390,13 +1441,13 @@ static void ocvSepFilter(int stype, int dtype, int ktype,
                          int offset_x, int offset_y,
                          uchar * kernelx_data, int kernelx_len,
                          uchar * kernely_data, int kernely_len,
-                         int anchor_x, int anchor_y, double delta, int borderType)
+                         int anchor_x, int anchor_y, double delta, int borderType,
+                         const detail::SepLinearOps& ops)
 {
     Mat kernelX(Size(kernelx_len, 1), ktype, kernelx_data);
     Mat kernelY(Size(kernely_len, 1), ktype, kernely_data);
-    Ptr<FilterEngine> f = createSeparableLinearFilter(stype, dtype, kernelX, kernelY,
-                                                      Point(anchor_x, anchor_y),
-                                                      delta, borderType & ~BORDER_ISOLATED);
+    int bt = borderType & ~BORDER_ISOLATED;
+    Ptr<FilterEngine> f = createSeparableLinearFilterImpl(stype, dtype, kernelX, kernelY, Point(anchor_x, anchor_y), delta, bt, bt, Scalar(), ops);
     Mat src(Size(width, height), stype, src_data, src_step);
     Mat dst(Size(width, height), dtype, dst_data, dst_step);
     f->apply(src, dst, Size(full_width, full_height), Point(offset_x, offset_y));
@@ -1424,7 +1475,7 @@ CV_DEPRECATED Ptr<hal::SepFilter2D> SepFilter2D::create(int , int , int ,
                                     double , int )  { return Ptr<hal::SepFilter2D>(); }
 
 
-void filter2D(int stype, int dtype, int kernel_type,
+static void filter2DImpl(int stype, int dtype, int kernel_type,
               uchar * src_data, size_t src_step,
               uchar * dst_data, size_t dst_step,
               int width, int height,
@@ -1434,7 +1485,8 @@ void filter2D(int stype, int dtype, int kernel_type,
               int kernel_width, int kernel_height,
               int anchor_x, int anchor_y,
               double delta, int borderType,
-              bool isSubmatrix)
+              bool isSubmatrix,
+              const detail::Filter2DOps& ops)
 {
     bool res;
     res = replacementFilter2D(stype, dtype, kernel_type,
@@ -1459,7 +1511,7 @@ void filter2D(int stype, int dtype, int kernel_type,
                       kernel_data, kernel_step,
                       kernel_width, kernel_height,
                       anchor_x, anchor_y,
-                      delta, borderType);
+                      delta, borderType, ops);
     if (res)
         return;
     ocvFilter2D(stype, dtype, kernel_type,
@@ -1471,18 +1523,37 @@ void filter2D(int stype, int dtype, int kernel_type,
                 kernel_data, kernel_step,
                 kernel_width, kernel_height,
                 anchor_x, anchor_y,
-                delta, borderType);
+                delta, borderType, ops);
+}
+
+void filter2D(int stype, int dtype, int kernel_type,
+              uchar * src_data, size_t src_step,
+              uchar * dst_data, size_t dst_step,
+              int width, int height,
+              int full_width, int full_height,
+              int offset_x, int offset_y,
+              uchar * kernel_data, size_t kernel_step,
+              int kernel_width, int kernel_height,
+              int anchor_x, int anchor_y,
+              double delta, int borderType,
+              bool isSubmatrix)
+{
+    filter2DImpl(stype, dtype, kernel_type, src_data, src_step, dst_data, dst_step,
+                 width, height, full_width, full_height, offset_x, offset_y,
+                 kernel_data, kernel_step, kernel_width, kernel_height,
+                 anchor_x, anchor_y, delta, borderType, isSubmatrix, detail::kDynamicFilter2DOps);
 }
 
 //---------------------------------------------------------------
 
-void sepFilter2D(int stype, int dtype, int ktype,
+static void sepFilter2DImpl(int stype, int dtype, int ktype,
                  uchar* src_data, size_t src_step, uchar* dst_data, size_t dst_step,
                  int width, int height, int full_width, int full_height,
                  int offset_x, int offset_y,
                  uchar * kernelx_data, int kernelx_len,
                  uchar * kernely_data, int kernely_len,
-                 int anchor_x, int anchor_y, double delta, int borderType)
+                 int anchor_x, int anchor_y, double delta, int borderType,
+                 const detail::SepLinearOps& ops)
 {
 
     bool res = replacementSepFilter(stype, dtype, ktype,
@@ -1500,7 +1571,21 @@ void sepFilter2D(int stype, int dtype, int ktype,
                  offset_x, offset_y,
                  kernelx_data, kernelx_len,
                  kernely_data, kernely_len,
-                 anchor_x, anchor_y, delta, borderType);
+                 anchor_x, anchor_y, delta, borderType, ops);
+}
+
+void sepFilter2D(int stype, int dtype, int ktype,
+                 uchar* src_data, size_t src_step, uchar* dst_data, size_t dst_step,
+                 int width, int height, int full_width, int full_height,
+                 int offset_x, int offset_y,
+                 uchar * kernelx_data, int kernelx_len,
+                 uchar * kernely_data, int kernely_len,
+                 int anchor_x, int anchor_y, double delta, int borderType)
+{
+    sepFilter2DImpl(stype, dtype, ktype, src_data, src_step, dst_data, dst_step,
+                    width, height, full_width, full_height, offset_x, offset_y,
+                    kernelx_data, kernelx_len, kernely_data, kernely_len,
+                    anchor_x, anchor_y, delta, borderType, detail::kDynamicSepOps);
 }
 
 } // namespace cv::hal::
@@ -1509,9 +1594,11 @@ void sepFilter2D(int stype, int dtype, int ktype,
 //   Main interface
 //================================================================
 
-void filter2D(InputArray _src, OutputArray _dst, int ddepth,
-              InputArray _kernel, Point anchor0,
-              double delta, int borderType)
+namespace detail {
+static void filter2DImpl(InputArray _src, OutputArray _dst, int ddepth,
+                         InputArray _kernel, Point anchor0,
+                         double delta, int borderType,
+                         const Filter2DOps& ops)
 {
     CV_INSTRUMENT_REGION();
 
@@ -1535,12 +1622,20 @@ void filter2D(InputArray _src, OutputArray _dst, int ddepth,
     if( (borderType & BORDER_ISOLATED) == 0 )
         src.locateROI( wsz, ofs );
 
-    hal::filter2D(src.type(), dst.type(), kernel.type(),
-                  src.data, src.step, dst.data, dst.step,
-                  dst.cols, dst.rows, wsz.width, wsz.height, ofs.x, ofs.y,
-                  kernel.data, kernel.step,  kernel.cols, kernel.rows,
-                  anchor.x, anchor.y,
-                  delta, borderType, src.isSubmatrix());
+    hal::filter2DImpl(src.type(), dst.type(), kernel.type(),
+                      src.data, src.step, dst.data, dst.step,
+                      dst.cols, dst.rows, wsz.width, wsz.height, ofs.x, ofs.y,
+                      kernel.data, kernel.step, kernel.cols, kernel.rows,
+                      anchor.x, anchor.y,
+                      delta, borderType, src.isSubmatrix(), ops);
+}
+} // namespace detail
+
+void filter2D(InputArray _src, OutputArray _dst, int ddepth,
+              InputArray _kernel, Point anchor0,
+              double delta, int borderType)
+{
+    detail::filter2DImpl(_src, _dst, ddepth, _kernel, anchor0, delta, borderType, detail::kDynamicFilter2DOps);
 }
 
 void filter2D( InputArray src, OutputArray dst, InputArray kernel,
@@ -1559,9 +1654,11 @@ void filter2D( InputArray src, OutputArray dst, InputArray kernel,
              params.shift, params.borderType);
 }
 
-void sepFilter2D(InputArray _src, OutputArray _dst, int ddepth,
-                 InputArray _kernelX, InputArray _kernelY, Point anchor,
-                 double delta, int borderType)
+namespace detail {
+static void sepFilter2DImpl(InputArray _src, OutputArray _dst, int ddepth,
+                            InputArray _kernelX, InputArray _kernelY, Point anchor,
+                            double delta, int borderType,
+                            const SepLinearOps& ops)
 {
     CV_INSTRUMENT_REGION();
 
@@ -1592,12 +1689,20 @@ void sepFilter2D(InputArray _src, OutputArray _dst, int ddepth,
     Mat contKernelX = kernelX.isContinuous() ? kernelX : kernelX.clone();
     Mat contKernelY = kernelY.isContinuous() ? kernelY : kernelY.clone();
 
-    hal::sepFilter2D(src.type(), dst.type(), kernelX.type(),
-                     src.data, src.step, dst.data, dst.step,
-                     dst.cols, dst.rows, wsz.width, wsz.height, ofs.x, ofs.y,
-                     contKernelX.data, kernelX.cols + kernelX.rows - 1,
-                     contKernelY.data, kernelY.cols + kernelY.rows - 1,
-                     anchor.x, anchor.y, delta, borderType & ~BORDER_ISOLATED);
+    hal::sepFilter2DImpl(src.type(), dst.type(), kernelX.type(),
+                         src.data, src.step, dst.data, dst.step,
+                         dst.cols, dst.rows, wsz.width, wsz.height, ofs.x, ofs.y,
+                         contKernelX.data, kernelX.cols + kernelX.rows - 1,
+                         contKernelY.data, kernelY.cols + kernelY.rows - 1,
+                         anchor.x, anchor.y, delta, borderType & ~BORDER_ISOLATED, ops);
+}
+} // namespace detail
+
+void sepFilter2D(InputArray _src, OutputArray _dst, int ddepth,
+                 InputArray _kernelX, InputArray _kernelY, Point anchor,
+                 double delta, int borderType)
+{
+    detail::sepFilter2DImpl(_src, _dst, ddepth, _kernelX, _kernelY, anchor, delta, borderType, detail::kDynamicSepOps);
 }
 
 } // namespace

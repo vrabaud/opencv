@@ -523,9 +523,11 @@ static bool validateGaussianBlurKernel(std::vector<T>& kernel)
     return isValid;
 }
 
-void GaussianBlur(InputArray _src, OutputArray _dst, Size ksize,
-                  double sigma1, double sigma2,
-                  int borderType, AlgorithmHint hint)
+namespace detail {
+using SepFilterFn = void (*)(InputArray, OutputArray, int, InputArray, InputArray, Point, double, int);
+static void GaussianBlurImpl(InputArray _src, OutputArray _dst, Size ksize,
+                             double sigma1, double sigma2,
+                             int borderType, AlgorithmHint hint, SepFilterFn sepFn)
 {
     CV_INSTRUMENT_REGION();
 
@@ -710,7 +712,7 @@ void GaussianBlur(InputArray _src, OutputArray _dst, Size ksize,
 #ifdef HAVE_OPENCL
     if (useOpenCL)
     {
-        sepFilter2D(_src, _dst, sdepth, kx, ky, Point(-1, -1), 0, borderType);
+        sepFn(_src, _dst, sdepth, kx, ky, Point(-1, -1), 0, borderType);
         return;
     }
 #endif
@@ -732,7 +734,15 @@ void GaussianBlur(InputArray _src, OutputArray _dst, Size ksize,
     CV_IPP_RUN_FAST(ipp_GaussianBlur(src, dst, ksize, sigma1, sigma2, borderType));
 #endif
 
-    sepFilter2D(src, dst, sdepth, kx, ky, Point(-1, -1), 0, borderType);
+    sepFn(src, dst, sdepth, kx, ky, Point(-1, -1), 0, borderType);
+}
+} // namespace detail
+
+void GaussianBlur(InputArray _src, OutputArray _dst, Size ksize,
+                  double sigma1, double sigma2,
+                  int borderType, AlgorithmHint hint)
+{
+    detail::GaussianBlurImpl(_src, _dst, ksize, sigma1, sigma2, borderType, hint, &sepFilter2D);
 }
 
 } // namespace

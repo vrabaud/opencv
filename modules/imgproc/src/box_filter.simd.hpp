@@ -1434,7 +1434,7 @@ void blockSum(const Mat& _src, Mat& _dst, Size ksize, Point anchor, const Size &
 
 }  // namespace anon
 
-Ptr<BaseRowFilter> getRowSumFilter(int srcType, int sumType, int ksize, int anchor)
+static CV_ALWAYS_INLINE Ptr<BaseRowFilter> getRowSumFilterImpl(int srcType, int sumType, int ksize, int anchor)
 {
     CV_INSTRUMENT_REGION();
 
@@ -1472,7 +1472,7 @@ Ptr<BaseRowFilter> getRowSumFilter(int srcType, int sumType, int ksize, int anch
 
 
 template<int SCALING>
-static Ptr<BaseColumnFilter> makeColumnSumFilter(int sdepth, int ddepth, int ksize, int anchor, double scale)
+static CV_ALWAYS_INLINE Ptr<BaseColumnFilter> makeColumnSumFilter(int sdepth, int ddepth, int ksize, int anchor, double scale)
 {
     if( ddepth == CV_8U && sdepth == CV_32S )
         return makePtr<ColumnSum<SCALING, int, uchar> >(ksize, anchor, scale);
@@ -1501,7 +1501,7 @@ static Ptr<BaseColumnFilter> makeColumnSumFilter(int sdepth, int ddepth, int ksi
     return Ptr<BaseColumnFilter>();
 }
 
-Ptr<BaseColumnFilter> getColumnSumFilter(int sumType, int dstType, int ksize, int anchor, double scale)
+static CV_ALWAYS_INLINE Ptr<BaseColumnFilter> getColumnSumFilterImpl(int sumType, int dstType, int ksize, int anchor, double scale)
 {
     CV_INSTRUMENT_REGION();
 
@@ -1594,7 +1594,7 @@ Ptr<BaseRowColumnFilter> getRowColumnSumFilter(int srcType, int dstType, int ksi
     return NULL;
 }
 
-Ptr<FilterEngine> createBoxFilter(int srcType, int dstType, Size ksize,
+static CV_ALWAYS_INLINE Ptr<FilterEngine> createBoxFilterImpl(int srcType, int dstType, Size ksize,
                                   Point anchor, bool normalize, int borderType)
 {
     CV_INSTRUMENT_REGION();
@@ -1610,9 +1610,8 @@ Ptr<FilterEngine> createBoxFilter(int srcType, int dstType, Size ksize,
         sumType = CV_32S;
     sumType = CV_MAKETYPE( sumType, cn );
 
-    Ptr<BaseRowFilter> rowFilter = getRowSumFilter(srcType, sumType, ksize.width, anchor.x );
-
-    Ptr<BaseColumnFilter> columnFilter = getColumnSumFilter(sumType,
+    Ptr<BaseRowFilter> rowFilter = getRowSumFilterImpl(srcType, sumType, ksize.width, anchor.x );
+    Ptr<BaseColumnFilter> columnFilter = getColumnSumFilterImpl(sumType,
         dstType, ksize.height, anchor.y, normalize ? 1./(ksize.width*ksize.height) : 1);
 
     Ptr<BaseRowColumnFilter> rowColumnFilter = nullptr;
@@ -1625,7 +1624,21 @@ Ptr<FilterEngine> createBoxFilter(int srcType, int dstType, Size ksize,
            srcType, dstType, sumType, borderType );
 }
 
-void blockSum(const Mat& src, Mat& dst, Size ksize, Point anchor,
+Ptr<BaseRowFilter> getRowSumFilter(int srcType, int sumType, int ksize, int anchor) {
+    return getRowSumFilterImpl(srcType, sumType, ksize, anchor);
+}
+
+Ptr<BaseColumnFilter> getColumnSumFilter(int sumType, int dstType, int ksize, int anchor, double scale) {
+    return getColumnSumFilterImpl(sumType, dstType, ksize, anchor, scale);
+}
+
+Ptr<FilterEngine> createBoxFilter(int srcType, int dstType, Size ksize,
+                                  Point anchor, bool normalize, int borderType) {
+    return createBoxFilterImpl(srcType, dstType, ksize, anchor, normalize, borderType);
+}
+
+static CV_ALWAYS_INLINE void blockSumImpl(int staticD,
+    const Mat& src, Mat& dst, Size ksize, Point anchor,
     const Size &wsz, const Point &ofs, bool normalize, int borderType)
 {
     CV_INSTRUMENT_REGION();
@@ -1634,7 +1647,7 @@ void blockSum(const Mat& src, Mat& dst, Size ksize, Point anchor,
     sumType = CV_MAKETYPE( sumType, cn );
 
     CV_Assert( CV_MAT_CN(src.type()) == CV_MAT_CN(dst.type()) );
-    int sdepth = CV_MAT_DEPTH(sumType), ddepth = CV_MAT_DEPTH(dst.type());
+    int sdepth = CV_MAT_DEPTH(sumType), ddepth = (staticD >= 0) ? staticD : CV_MAT_DEPTH(dst.type());
 
     if( anchor.x < 0 )
         anchor.x = ksize.width/2;
@@ -1652,6 +1665,11 @@ void blockSum(const Mat& src, Mat& dst, Size ksize, Point anchor,
         CV_Error_( cv::Error::StsNotImplemented,
             ("Unsupported combination of sum format (=%d), and destination format (=%d)",
             sumType, dst.type()));
+}
+
+void blockSum(const Mat& src, Mat& dst, Size ksize, Point anchor,
+    const Size &wsz, const Point &ofs, bool normalize, int borderType) {
+    blockSumImpl(-1, src, dst, ksize, anchor, wsz, ofs, normalize, borderType);
 }
 
 /****************************************************************************************\

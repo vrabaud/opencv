@@ -3537,7 +3537,7 @@ template<typename ST, typename DT> struct FixedPtCastEx
 };
 
 
-Ptr<BaseRowFilter> getLinearRowFilter(
+static CV_ALWAYS_INLINE Ptr<BaseRowFilter> getLinearRowFilterImpl(
         int srcType, int bufType,
         const Mat& kernel, int anchor,
         int symmetryType)
@@ -3592,7 +3592,7 @@ Ptr<BaseRowFilter> getLinearRowFilter(
 }
 
 
-Ptr<BaseColumnFilter> getLinearColumnFilter(
+static CV_ALWAYS_INLINE Ptr<BaseColumnFilter> getLinearColumnFilterImpl(
         int bufType, int dstType,
         const Mat& kernel, int anchor,
         int symmetryType, double delta,
@@ -3690,7 +3690,12 @@ Ptr<BaseColumnFilter> getLinearColumnFilter(
         bufType, dstType));
 }
 
-
+Ptr<BaseRowFilter> getLinearRowFilter(int srcType, int bufType, const Mat& kernel, int anchor, int symmetryType) {
+    return getLinearRowFilterImpl(srcType, bufType, kernel, anchor, symmetryType);
+}
+Ptr<BaseColumnFilter> getLinearColumnFilter(int bufType, int dstType, const Mat& kernel, int anchor, int symmetryType, double delta, int bits) {
+    return getLinearColumnFilterImpl(bufType, dstType, kernel, anchor, symmetryType, delta, bits);
+}
 
 template<typename ST, class CastOp, class VecOp> struct Filter2D : public BaseFilter
 {
@@ -3768,7 +3773,7 @@ template<typename ST, class CastOp, class VecOp> struct Filter2D : public BaseFi
 };
 
 
-Ptr<BaseFilter> getLinearFilter(
+static CV_ALWAYS_INLINE Ptr<BaseFilter> getLinearFilterImpl(
         int srcType, int dstType,
         const Mat& _kernel, Point anchor,
         double delta, int bits)
@@ -3849,6 +3854,10 @@ Ptr<BaseFilter> getLinearFilter(
     CV_Error_( cv::Error::StsNotImplemented,
         ("Unsupported combination of source format (=%d), and destination format (=%d)",
         srcType, dstType));
+}
+
+Ptr<BaseFilter> getLinearFilter(int srcType, int dstType, const Mat& _kernel, Point anchor, double delta, int bits) {
+    return getLinearFilterImpl(srcType, dstType, _kernel, anchor, delta, bits);
 }
 
 #endif

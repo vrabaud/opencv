@@ -776,7 +776,7 @@ static CV_ALWAYS_INLINE Ret dispatchMorphDepth(int type, Fn&& fn)
 
 /////////////////////////////////// External Interface /////////////////////////////////////
 
-Ptr<BaseRowFilter> getMorphologyRowFilter(int op, int type, int ksize, int anchor)
+static CV_ALWAYS_INLINE Ptr<BaseRowFilter> getMorphologyRowFilterImpl(int op, int type, int ksize, int anchor)
 {
     CV_INSTRUMENT_REGION();
 
@@ -793,7 +793,7 @@ Ptr<BaseRowFilter> getMorphologyRowFilter(int op, int type, int ksize, int ancho
     });
 }
 
-Ptr<BaseColumnFilter> getMorphologyColumnFilter(int op, int type, int ksize, int anchor)
+static CV_ALWAYS_INLINE Ptr<BaseColumnFilter> getMorphologyColumnFilterImpl(int op, int type, int ksize, int anchor)
 {
     CV_INSTRUMENT_REGION();
 
@@ -810,7 +810,7 @@ Ptr<BaseColumnFilter> getMorphologyColumnFilter(int op, int type, int ksize, int
     });
 }
 
-Ptr<BaseFilter> getMorphologyFilter(int op, int type, const Mat& kernel, Point anchor)
+static CV_ALWAYS_INLINE Ptr<BaseFilter> getMorphologyFilterImpl(int op, int type, const Mat& kernel, Point anchor)
 {
     CV_INSTRUMENT_REGION();
 
@@ -824,6 +824,16 @@ Ptr<BaseFilter> getMorphologyFilter(int op, int type, const Mat& kernel, Point a
             return makePtr<MorphFilter<MinOp<T>, typename Traits::ErodeVec>>(kernel, anchor);
         return makePtr<MorphFilter<MaxOp<T>, typename Traits::DilateVec>>(kernel, anchor);
     });
+}
+
+Ptr<BaseRowFilter> getMorphologyRowFilter(int op, int type, int ksize, int anchor) {
+    return getMorphologyRowFilterImpl(op, type, ksize, anchor);
+}
+Ptr<BaseColumnFilter> getMorphologyColumnFilter(int op, int type, int ksize, int anchor) {
+    return getMorphologyColumnFilterImpl(op, type, ksize, anchor);
+}
+Ptr<BaseFilter> getMorphologyFilter(int op, int type, const Mat& kernel, Point anchor) {
+    return getMorphologyFilterImpl(op, type, kernel, anchor);
 }
 
 #endif

@@ -326,9 +326,27 @@ Ptr<FilterEngine> createBoxFilter(int srcType, int dstType, Size ksize,
 }
 
 
-void boxFilter(InputArray _src, OutputArray _dst, int ddepth,
-               Size ksize, Point anchor,
-               bool normalize, int borderType)
+namespace detail {
+struct BoxFilterOps {
+    Ptr<FilterEngine> (*create)(int srcType, int dstType, Size ksize, Point anchor, bool normalize, int borderType);
+    void (*blockSum)(const Mat&, Mat&, Size, Point, const Size&, const Point&, bool, int);
+};
+
+static void blockSumDynamic_(const Mat& src, Mat& dst, Size ksize, Point anchor,
+                             const Size& wsz, const Point& ofs, bool normalize, int borderType) {
+    CV_CPU_DISPATCH(blockSum, (src, dst, ksize, anchor, wsz, ofs, normalize, borderType),
+                    CV_CPU_DISPATCH_MODES_ALL);
+}
+
+static constexpr BoxFilterOps kDynamicBoxOps = {
+    &createBoxFilter,
+    &blockSumDynamic_,
+};
+
+static void boxFilterImpl(InputArray _src, OutputArray _dst, int ddepth,
+                          Size ksize, Point anchor,
+                          bool normalize, int borderType,
+                          const BoxFilterOps& ops)
 {
     CV_INSTRUMENT_REGION();
 
@@ -367,17 +385,24 @@ void boxFilter(InputArray _src, OutputArray _dst, int ddepth,
 
     borderType = (borderType&~BORDER_ISOLATED);
 
-    if(sdepth >= CV_32F && src.type() == dst.type() && (ksize.height <= 5 && ksize.width <= 5))
+    if(ops.blockSum && sdepth >= CV_32F && src.type() == dst.type() && (ksize.height <= 5 && ksize.width <= 5))
     {
-        CV_CPU_DISPATCH(blockSum, (src, dst, ksize, anchor, wsz, ofs, normalize, borderType),
-            CV_CPU_DISPATCH_MODES_ALL);
+        ops.blockSum(src, dst, ksize, anchor, wsz, ofs, normalize, borderType);
         return;
     }
 
-    Ptr<FilterEngine> f = createBoxFilter( src.type(), dst.type(),
+    Ptr<FilterEngine> f = ops.create( src.type(), dst.type(),
                         ksize, anchor, normalize, borderType );
 
     f->apply( src, dst, wsz, ofs );
+}
+} // namespace detail
+
+void boxFilter(InputArray _src, OutputArray _dst, int ddepth,
+               Size ksize, Point anchor,
+               bool normalize, int borderType)
+{
+    detail::boxFilterImpl(_src, _dst, ddepth, ksize, anchor, normalize, borderType, detail::kDynamicBoxOps);
 }
 
 
