@@ -488,20 +488,8 @@ void Mat::copyTo( OutputArray _dst ) const
         (_dst.fixedSize() && _dst.dims() == 1);
     if( _dst.isUMat() )
     {
-        _dst.create( dims, size.p, stype, -1, allowTransposed );
-        if (empty())
-            return;
-        UMat dst = _dst.getUMat();
-        CV_Assert(dst.u != NULL);
-        size_t i, sz[CV_MAX_DIM] = {1}, dstofs[CV_MAX_DIM] = {0}, esz = CV_ELEM_SIZE(stype);
-        CV_Assert(dims >= 0 && dims < CV_MAX_DIM);
-        for( i = 0; i < (size_t)dims; i++ )
-            sz[i] = size.p[i];
-        int lastdim = dims >= 1 ? dims-1 : 0;
-        sz[lastdim] *= esz;
-        dst.ndoffset(dstofs);
-        dstofs[lastdim] *= esz;
-        dst.u->currAllocator->upload(dst.u, data, std::max(dims, 1), sz, dstofs, dst.step.p, step.p);
+        CV_Assert(detail::g_umat_wrap_ops != nullptr);
+        detail::g_umat_wrap_ops->uploadMatToUMat(*this, _dst, allowTransposed);
         return;
     }
 

@@ -519,6 +519,7 @@ void finalizeHdr(UMat& m)
 
 UMat Mat::getUMat(AccessFlag accessFlags, UMatUsageFlags usageFlags) const
 {
+    detail::ensureUMatWrapOps();
     UMat hdr;
     if(!data)
         return hdr;
@@ -608,6 +609,7 @@ UMat Mat::getUMat(AccessFlag accessFlags, UMatUsageFlags usageFlags) const
 
 void UMat::create(int d0, const int* _sizes, int _type, UMatUsageFlags _usageFlags)
 {
+    detail::ensureUMatWrapOps();
     int sz1 = 1, d = d0;
     int i;
     if (d == 0) {
@@ -1556,6 +1558,54 @@ UMat UMat::ones(const MatShape& shape, int type, UMatUsageFlags usageFlags)
     return UMat(shape.dims, shape.p, type, Scalar(1), usageFlags);
 }
 
+namespace detail {
+namespace {
+Mat umatGetMat_(const UMat* m, AccessFlag af) { return m->getMat(af); }
+Mat umatGetVecMat_(const void* vo, int i, AccessFlag af) {
+  const auto& v = *static_cast<const std::vector<UMat>*>(vo);
+  CV_Assert(0 <= i && i < static_cast<int>(v.size()));
+  return v[i].getMat(af);
+}
+void umatGetMatVector_(const void* vo, std::vector<Mat>& mv, AccessFlag af) {
+  const auto& v = *static_cast<const std::vector<UMat>*>(vo);
+  mv.resize(v.size());
+  for (size_t i = 0; i < v.size(); ++i) mv[i] = v[i].getMat(af);
+}
+void umatCopyTo_(const void* obj, const _OutputArray& arr) { static_cast<const UMat*>(obj)->copyTo(arr); }
+void umatCopyToMask_(const void* obj, const _OutputArray& arr, const _InputArray& mask) { static_cast<const UMat*>(obj)->copyTo(arr, mask); }
+void umatCreateNd_(void* obj, int d, const int* sizes, int mtype) { static_cast<UMat*>(obj)->create(d, sizes, mtype); }
+void umatFitNd_(void* obj, int d, const int* sizes, int mtype) { static_cast<UMat*>(obj)->fit(d, sizes, mtype); }
+void umatRelease_(void* obj) { static_cast<UMat*>(obj)->release(); }
+void umatResizeVec_(void* vo, size_t len) { static_cast<std::vector<UMat>*>(vo)->resize(len); }
+void umatSetTo_(void* obj, const _InputArray& arr, const _InputArray& mask) { static_cast<UMat*>(obj)->setTo(arr, mask); }
+void umatCopyMatToUMatObj_(const Mat& m, void* umatObj) { m.copyTo(*static_cast<UMat*>(umatObj)); }
+void umatUploadMatToUMat_(const Mat& src, const _OutputArray& dst_arr, bool allowTransposed) {
+  const int dims = src.dims, stype = src.type();
+  dst_arr.create(dims, src.size.p, stype, -1, allowTransposed);
+  if (src.empty()) return;
+  UMat dst = dst_arr.getUMat();
+  CV_Assert(dst.u != nullptr);
+  size_t sz[CV_MAX_DIM] = {1}, dstofs[CV_MAX_DIM] = {0}, esz = CV_ELEM_SIZE(stype);
+  CV_Assert(dims >= 0 && dims < CV_MAX_DIM);
+  for (size_t i = 0; i < static_cast<size_t>(dims); ++i) sz[i] = src.size.p[i];
+  int lastdim = dims >= 1 ? dims - 1 : 0;
+  sz[lastdim] *= esz;
+  dst.ndoffset(dstofs);
+  dstofs[lastdim] *= esz;
+  dst.u->currAllocator->upload(dst.u, src.data, std::max(dims, 1), sz, dstofs, dst.step.p, src.step.p);
+}
+void* umatPinInput_(const _InputArray& src) { return new UMat(src.getUMat()); }
+void umatUnpin_(void* pinned) { delete static_cast<UMat*>(pinned); }
+
+const UMatWrapOps kUMatWrapOpsTable = {
+    &umatGetMat_, &umatGetVecMat_, &umatGetMatVector_, &umatCopyTo_,
+    &umatCopyToMask_, &umatCreateNd_, &umatFitNd_, &umatRelease_,
+    &umatResizeVec_, &umatSetTo_, &umatCopyMatToUMatObj_,
+    &umatUploadMatToUMat_, &umatPinInput_, &umatUnpin_,
+};
+}  // namespace
+void ensureUMatWrapOps() { g_umat_wrap_ops = &kUMatWrapOpsTable; }
+}  // namespace detail
 }
 
 /* End of file. */

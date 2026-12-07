@@ -146,6 +146,48 @@ template<class _It> inline void MatShape::insert(int* where, _It begin, _It end)
     insert_(where, buf, buf + count);
 }
 
+namespace detail {
+struct UMatWrapOps {
+    Mat (*getMat)(const UMat* m, AccessFlag accessFlags);
+    Mat (*getVecMat)(const void* vecObj, int i, AccessFlag accessFlags);
+    void (*getMatVector)(const void* vecObj, std::vector<Mat>& mv, AccessFlag accessFlags);
+    void (*copyTo)(const void* obj, const _OutputArray& arr);
+    void (*copyToMask)(const void* obj, const _OutputArray& arr, const _InputArray& mask);
+    void (*createNd)(void* obj, int d, const int* sizes, int mtype);
+    void (*fitNd)(void* obj, int d, const int* sizes, int mtype);
+    void (*release)(void* obj);
+    void (*resizeVec)(void* vecObj, size_t len);
+    void (*setTo)(void* obj, const _InputArray& arr, const _InputArray& mask);
+    void (*copyMatToUMatObj)(const Mat& m, void* umatObj);
+    void (*uploadMatToUMat)(const Mat& src, const _OutputArray& dst, bool allowTransposed);
+    void* (*pinInputUMat)(const _InputArray& src);
+    void (*unpinUMat)(void* pinned);
+};
+CV_EXPORTS extern const UMatWrapOps* g_umat_wrap_ops;
+CV_EXPORTS void ensureUMatWrapOps();
+
+template <int StaticSrcType = -1>
+struct UMatTempPin {
+    void* pinned = nullptr;
+    explicit UMatTempPin(const _InputArray& src) {
+        if constexpr (StaticSrcType < 0) {
+            if (src.isUMat() && g_umat_wrap_ops != nullptr)
+                pinned = g_umat_wrap_ops->pinInputUMat(src);
+        } else {
+            CV_UNUSED(src);
+        }
+    }
+    ~UMatTempPin() {
+        if constexpr (StaticSrcType < 0) {
+            if (pinned != nullptr && g_umat_wrap_ops != nullptr)
+                g_umat_wrap_ops->unpinUMat(pinned);
+        }
+    }
+    UMatTempPin(const UMatTempPin&) = delete;
+    UMatTempPin& operator=(const UMatTempPin&) = delete;
+};
+}  // namespace detail
+
 CV__DEBUG_NS_BEGIN
 
 
@@ -168,8 +210,8 @@ CV_ALWAYS_INLINE _InputArray::_InputArray() { init(0 + NONE, 0); }
 CV_ALWAYS_INLINE _InputArray::_InputArray(int _flags, void* _obj) { init(_flags, _obj); }
 CV_ALWAYS_INLINE _InputArray::_InputArray(const Mat& m) { init(+MAT+ACCESS_READ, &m); }
 inline _InputArray::_InputArray(const std::vector<Mat>& vec) { init(+STD_VECTOR_MAT+ACCESS_READ, &vec); }
-inline _InputArray::_InputArray(const UMat& m) { init(+UMAT+ACCESS_READ, &m); }
-inline _InputArray::_InputArray(const std::vector<UMat>& vec) { init(+STD_VECTOR_UMAT+ACCESS_READ, &vec); }
+inline _InputArray::_InputArray(const UMat& m) { detail::ensureUMatWrapOps(); init(+UMAT+ACCESS_READ, &m); }
+inline _InputArray::_InputArray(const std::vector<UMat>& vec) { detail::ensureUMatWrapOps(); init(+STD_VECTOR_UMAT+ACCESS_READ, &vec); }
 
 template<typename _Tp> inline
 _InputArray::_InputArray(const std::vector<_Tp>& vec)
@@ -367,8 +409,8 @@ CV_ALWAYS_INLINE _OutputArray::_OutputArray() { init(+NONE + ACCESS_WRITE, 0); }
 CV_ALWAYS_INLINE _OutputArray::_OutputArray(int _flags, void* _obj) { init(_flags + ACCESS_WRITE, _obj); }
 CV_ALWAYS_INLINE _OutputArray::_OutputArray(Mat& m) { init(+MAT+ACCESS_WRITE, &m); }
 inline _OutputArray::_OutputArray(std::vector<Mat>& vec) { init(+STD_VECTOR_MAT + ACCESS_WRITE, &vec); }
-inline _OutputArray::_OutputArray(UMat& m) { init(+UMAT + ACCESS_WRITE, &m); }
-inline _OutputArray::_OutputArray(std::vector<UMat>& vec) { init(+STD_VECTOR_UMAT + ACCESS_WRITE, &vec); }
+inline _OutputArray::_OutputArray(UMat& m) { detail::ensureUMatWrapOps(); init(+UMAT + ACCESS_WRITE, &m); }
+inline _OutputArray::_OutputArray(std::vector<UMat>& vec) { detail::ensureUMatWrapOps(); init(+STD_VECTOR_UMAT + ACCESS_WRITE, &vec); }
 
 template<typename _Tp> inline
 _OutputArray::_OutputArray(std::vector<_Tp>& vec)
@@ -459,10 +501,10 @@ inline _OutputArray::_OutputArray(const std::vector<Mat>& vec)
 { init(FIXED_SIZE + STD_VECTOR_MAT + ACCESS_WRITE, &vec); }
 
 inline _OutputArray::_OutputArray(const UMat& m)
-{ init(FIXED_TYPE + FIXED_SIZE + UMAT + ACCESS_WRITE, &m); }
+{ detail::ensureUMatWrapOps(); init(FIXED_TYPE + FIXED_SIZE + UMAT + ACCESS_WRITE, &m); }
 
 inline _OutputArray::_OutputArray(const std::vector<UMat>& vec)
-{ init(FIXED_SIZE + STD_VECTOR_UMAT + ACCESS_WRITE, &vec); }
+{ detail::ensureUMatWrapOps(); init(FIXED_SIZE + STD_VECTOR_UMAT + ACCESS_WRITE, &vec); }
 
 inline _OutputArray::_OutputArray(const cuda::GpuMat& d_mat)
 { init(FIXED_TYPE + FIXED_SIZE + CUDA_GPU_MAT + ACCESS_WRITE, &d_mat); }
@@ -556,8 +598,8 @@ CV_ALWAYS_INLINE _InputOutputArray::_InputOutputArray() { init(0+ACCESS_RW, 0); 
 CV_ALWAYS_INLINE _InputOutputArray::_InputOutputArray(int _flags, void* _obj) { init(_flags+ACCESS_RW, _obj); }
 CV_ALWAYS_INLINE _InputOutputArray::_InputOutputArray(Mat& m) { init(+MAT+ACCESS_RW, &m); }
 inline _InputOutputArray::_InputOutputArray(std::vector<Mat>& vec) { init(+STD_VECTOR_MAT+ACCESS_RW, &vec); }
-inline _InputOutputArray::_InputOutputArray(UMat& m) { init(+UMAT+ACCESS_RW, &m); }
-inline _InputOutputArray::_InputOutputArray(std::vector<UMat>& vec) { init(+STD_VECTOR_UMAT+ACCESS_RW, &vec); }
+inline _InputOutputArray::_InputOutputArray(UMat& m) { detail::ensureUMatWrapOps(); init(+UMAT+ACCESS_RW, &m); }
+inline _InputOutputArray::_InputOutputArray(std::vector<UMat>& vec) { detail::ensureUMatWrapOps(); init(+STD_VECTOR_UMAT+ACCESS_RW, &vec); }
 
 template<typename _Tp> inline
 _InputOutputArray::_InputOutputArray(std::vector<_Tp>& vec)
@@ -648,10 +690,10 @@ inline _InputOutputArray::_InputOutputArray(const std::vector<Mat>& vec)
 { init(FIXED_SIZE + STD_VECTOR_MAT + ACCESS_RW, &vec); }
 
 inline _InputOutputArray::_InputOutputArray(const UMat& m)
-{ init(FIXED_TYPE + FIXED_SIZE + UMAT + ACCESS_RW, &m); }
+{ detail::ensureUMatWrapOps(); init(FIXED_TYPE + FIXED_SIZE + UMAT + ACCESS_RW, &m); }
 
 inline _InputOutputArray::_InputOutputArray(const std::vector<UMat>& vec)
-{ init(FIXED_SIZE + STD_VECTOR_UMAT + ACCESS_RW, &vec); }
+{ detail::ensureUMatWrapOps(); init(FIXED_SIZE + STD_VECTOR_UMAT + ACCESS_RW, &vec); }
 
 inline _InputOutputArray::_InputOutputArray(const cuda::GpuMat& d_mat)
 { init(FIXED_TYPE + FIXED_SIZE + CUDA_GPU_MAT + ACCESS_RW, &d_mat); }

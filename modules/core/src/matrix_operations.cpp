@@ -847,9 +847,7 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
                ocl_reduce(_src, _dst, dim, op, op0, stype, dtype))
 
     // Fake reference to source. Resolves issue 8693 in case of src == dst.
-    UMat srcUMat;
-    if (_src.isUMat())
-        srcUMat = _src.getUMat();
+    detail::UMatTempPin<> srcUMatPin(_src);
 
     Mat src = _src.getMat();
     if (src.empty()) {

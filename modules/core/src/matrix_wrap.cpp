@@ -6,6 +6,9 @@
 #include "opencv2/core/mat.hpp"
 
 namespace cv {
+namespace detail {
+const UMatWrapOps* g_umat_wrap_ops = nullptr;
+}  // namespace detail
 
 typedef Vec<int, 5> Vec5i;
 typedef Vec<int, 7> Vec7i;
@@ -71,10 +74,9 @@ Mat _InputArray::getMat_(int i) const
 
     if( k == UMAT )
     {
-        const UMat* m = (const UMat*)obj;
-        if( i < 0 )
-            return m->getMat(accessFlags);
-        return m->getMat(accessFlags).row(i);
+        CV_Assert(detail::g_umat_wrap_ops != nullptr);
+        Mat um = detail::g_umat_wrap_ops->getMat((const UMat*)obj, accessFlags);
+        return i < 0 ? um : um.row(i);
     }
 
     if (k == MATX)
@@ -143,10 +145,8 @@ Mat _InputArray::getMat_(int i) const
 
     if( k == STD_VECTOR_UMAT )
     {
-        const std::vector<UMat>& v = *(const std::vector<UMat>*)obj;
-        CV_Assert( 0 <= i && i < (int)v.size() );
-
-        return v[i].getMat(accessFlags);
+        CV_Assert(detail::g_umat_wrap_ops != nullptr);
+        return detail::g_umat_wrap_ops->getVecMat(obj, i, accessFlags);
     }
 
     if( k == OPENGL_BUFFER )
@@ -181,6 +181,7 @@ Mat _InputArray::getMat_(int i) const
 
 UMat _InputArray::getUMat(int i) const
 {
+    detail::ensureUMatWrapOps();
     _InputArray::KindFlag k = kind();
     AccessFlag accessFlags = flags & ACCESS_MASK;
 
@@ -306,12 +307,8 @@ void _InputArray::getMatVector(std::vector<Mat>& mv) const
 
     if( k == STD_VECTOR_UMAT )
     {
-        const std::vector<UMat>& v = *(const std::vector<UMat>*)obj;
-        size_t n = v.size();
-        mv.resize(n);
-
-        for( size_t i = 0; i < n; i++ )
-            mv[i] = v[i].getMat(accessFlags);
+        CV_Assert(detail::g_umat_wrap_ops != nullptr);
+        detail::g_umat_wrap_ops->getMatVector(obj, mv, accessFlags);
         return;
     }
 
@@ -1407,8 +1404,7 @@ void _InputArray::copyTo(const _OutputArray& arr) const
         Mat m = getMat();
         m.copyTo(arr);
     }
-    else if( k == UMAT )
-        ((UMat*)obj)->copyTo(arr);
+    else if( k == UMAT ) { CV_Assert(detail::g_umat_wrap_ops != nullptr); detail::g_umat_wrap_ops->copyTo(obj, arr); }
 #ifdef HAVE_CUDA
     else if (k == CUDA_GPU_MAT)
         ((cuda::GpuMat*)obj)->copyTo(arr);
@@ -1428,8 +1424,7 @@ void _InputArray::copyTo(const _OutputArray& arr, const _InputArray & mask) cons
         Mat m = getMat();
         m.copyTo(arr, mask);
     }
-    else if( k == UMAT )
-        ((UMat*)obj)->copyTo(arr, mask);
+    else if( k == UMAT ) { CV_Assert(detail::g_umat_wrap_ops != nullptr); detail::g_umat_wrap_ops->copyToMask(obj, arr, mask); }
 #ifdef HAVE_CUDA
     else if (k == CUDA_GPU_MAT)
         ((cuda::GpuMat*)obj)->copyTo(arr, mask);
@@ -1462,7 +1457,7 @@ void _OutputArray::create_(Size _sz, int mtype, int i, bool allowTransposed, _Ou
     {
         CV_Assert(!fixedSize() || ((UMat*)obj)->size.operator()() == _sz);
         CV_Assert(!fixedType() || ((UMat*)obj)->type() == mtype);
-        ((UMat*)obj)->create(_sz, mtype);
+        { CV_Assert(detail::g_umat_wrap_ops != nullptr); int sz2[2] = {_sz.height, _sz.width}; detail::g_umat_wrap_ops->createNd(obj, 2, sz2, mtype); }
         return;
     }
     if( k == CUDA_GPU_MAT && i < 0 && !allowTransposed && fixedDepthMask == 0 )
@@ -1528,7 +1523,7 @@ void _OutputArray::create_(int _rows, int _cols, int mtype, int i, bool allowTra
     {
         CV_Assert(!fixedSize() || ((UMat*)obj)->size.operator()() == Size(_cols, _rows));
         CV_Assert(!fixedType() || ((UMat*)obj)->type() == mtype);
-        ((UMat*)obj)->create(_rows, _cols, mtype);
+        { CV_Assert(detail::g_umat_wrap_ops != nullptr); int sz2[2] = {_rows, _cols}; detail::g_umat_wrap_ops->createNd(obj, 2, sz2, mtype); }
         return;
     }
     if( k == CUDA_GPU_MAT && i < 0 && !allowTransposed && fixedDepthMask == 0 )
@@ -1643,7 +1638,8 @@ void _OutputArray::create(int d, const int* sizes, int mtype, int i,
             for(int j = 0; j < d; ++j)
                 CV_CheckEQ(m.size[j], sizes[j], "Can't reallocate UMat with locked size (probably due to misused 'const' modifier)");
         }
-        m.create(d, sizes, mtype);
+        CV_Assert(detail::g_umat_wrap_ops != nullptr);
+        detail::g_umat_wrap_ops->createNd(&m, d, sizes, mtype);
         return;
     }
 
@@ -1848,7 +1844,8 @@ void _OutputArray::create(int d, const int* sizes, int mtype, int i,
             size_t len = sizes[0]*sizes[1] > 0 ? sizes[0] + sizes[1] - 1 : 0, len0 = v.size();
 
             CV_Assert(!fixedSize() || len == len0);
-            v.resize(len);
+            CV_Assert(detail::g_umat_wrap_ops != nullptr);
+            detail::g_umat_wrap_ops->resizeVec(&v, len);
             if( fixedType() )
             {
                 int _type = CV_MAT_TYPE(flags);
@@ -1871,7 +1868,8 @@ void _OutputArray::create(int d, const int* sizes, int mtype, int i,
             if( !m.isContinuous() )
             {
                 CV_Assert(!fixedType() && !fixedSize());
-                m.release();
+                CV_Assert(detail::g_umat_wrap_ops != nullptr);
+                detail::g_umat_wrap_ops->release(&m);
             }
 
             if( d == 2 && m.dims == 2 && m.u &&
@@ -1893,7 +1891,8 @@ void _OutputArray::create(int d, const int* sizes, int mtype, int i,
                 CV_Assert(m.size[j] == sizes[j]);
         }
 
-        m.create(d, sizes, mtype);
+        CV_Assert(detail::g_umat_wrap_ops != nullptr);
+        detail::g_umat_wrap_ops->createNd(&m, d, sizes, mtype);
         return;
     }
 
@@ -2057,7 +2056,8 @@ void _OutputArray::fit(int d, const int* sizes, int mtype, int i,
             for(int j = 0; j < d; ++j)
                 CV_CheckEQ(m->size[j], sizes[j], "Can't reallocate Mat with locked size (probably due to misused 'const' modifier)");
         }
-        m->fit(d, sizes, mtype);
+        CV_Assert(detail::g_umat_wrap_ops != nullptr);
+        detail::g_umat_wrap_ops->fitNd(m, d, sizes, mtype);
         return;
     }
 
@@ -2078,7 +2078,8 @@ void _OutputArray::release() const
 
     if( k == UMAT )
     {
-        ((UMat*)obj)->release();
+        CV_Assert(detail::g_umat_wrap_ops != nullptr);
+        detail::g_umat_wrap_ops->release(obj);
         return;
     }
 
@@ -2166,7 +2167,8 @@ void _OutputArray::release() const
 
     if( k == STD_VECTOR_UMAT )
     {
-        ((std::vector<UMat>*)obj)->clear();
+        CV_Assert(detail::g_umat_wrap_ops != nullptr);
+        detail::g_umat_wrap_ops->resizeVec(obj, 0);
         return;
     }
     if (k == STD_VECTOR_CUDA_GPU_MAT)
@@ -2293,8 +2295,7 @@ void _OutputArray::setTo(const _InputArray& arr, const _InputArray & mask) const
         Mat m = getMat();
         m.setTo(arr, mask);
     }
-    else if( k == UMAT )
-        ((UMat*)obj)->setTo(arr, mask);
+    else if( k == UMAT ) { CV_Assert(detail::g_umat_wrap_ops != nullptr); detail::g_umat_wrap_ops->setTo(obj, arr, mask); }
     else if( k == CUDA_GPU_MAT )
     {
 #ifdef HAVE_CUDA
@@ -2353,7 +2354,8 @@ void _OutputArray::assign(const Mat& m) const
     _InputArray::KindFlag k = kind();
     if (k == UMAT)
     {
-        m.copyTo(*(UMat*)obj); // TODO check m.getUMat()
+        CV_Assert(detail::g_umat_wrap_ops != nullptr);
+        detail::g_umat_wrap_ops->copyMatToUMatObj(m, obj);
     }
     else if (k == MAT)
     {
@@ -2411,7 +2413,8 @@ void _OutputArray::move(Mat& m) const
     int k = kind();
     if (k == UMAT)
     {
-        m.copyTo(*(UMat*)obj); // TODO check m.getUMat()
+        CV_Assert(detail::g_umat_wrap_ops != nullptr);
+        detail::g_umat_wrap_ops->copyMatToUMatObj(m, obj);
         m.release();
     }
     else if (k == MAT)
@@ -2482,7 +2485,8 @@ void _OutputArray::assign(const std::vector<Mat>& v) const
             UMat& this_m = this_v[i];
             if (this_m.u != NULL && this_m.u == m.u)
                 continue; // same object (see dnn::Layer::forward_fallback)
-            m.copyTo(this_m);
+            CV_Assert(detail::g_umat_wrap_ops != nullptr);
+            detail::g_umat_wrap_ops->copyMatToUMatObj(m, &this_m);
         }
     }
     else if (k == STD_VECTOR_MAT)
