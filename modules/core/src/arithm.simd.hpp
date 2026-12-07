@@ -1184,7 +1184,7 @@ template<> struct EwDepthTraits<CV_64F> : EwScalarDepthTraits<CV_64F, double, -1
 //  - widening int16/int32/f32 path for widened outputs;
 //  - scalar for 64-bit results and f64 without 64-bit SIMD.
 template<class Op>
-TKernel getAddSubFunc(int T, int R)
+static CV_ALWAYS_INLINE TKernel getAddSubFunc(int T, int R)
 {
     KernelFunc fptr = nullptr;
     visitDepth(T, [&](auto dTag) CV_LAMBDA_ALWAYS_INLINE {
@@ -1215,7 +1215,7 @@ TKernel getAddSubFunc(int T, int R)
 // mul dispatch: T x T -> R (with optional scale parameter).
 // <=16-bit ints and <=32-bit floats work in f32 (using mul_fast_vec for scale==1 integer
 // v_mul_sat); 32-bit ints and 64-bit types work in f64 (SIMD when CV_SIMD_64F is enabled).
-TKernel getMulFunc_(int T, int R)
+static CV_ALWAYS_INLINE TKernel getMulFuncImpl_(int T, int R)
 {
     KernelFunc fptr = nullptr;
     visitDepth(T, [&](auto dTag) CV_LAMBDA_ALWAYS_INLINE {
@@ -1249,6 +1249,7 @@ TKernel getMulFunc_(int T, int R)
     });
     return {fptr, nullptr, 0};
 }
+TKernel getMulFunc_(int T, int R) { return getMulFuncImpl_(T, R); }
 
 template<typename Ts, typename Dst, bool Wide>
 static CV_ALWAYS_INLINE KernelFunc divKernel_(bool checked)
@@ -1270,7 +1271,7 @@ static CV_ALWAYS_INLINE KernelFunc divKernel_(bool checked)
 // `checked` (decided by the CALLER from the ORIGINAL input types) selects the divide-by-zero
 // policy, INDEPENDENT of the work type R: EwDivInt guards /0 -> 0 for integer-semantics division,
 // EwDivFlt does not (a/0 -> inf, saturating on a later cast, as cv::divide does for float inputs).
-TKernel getDivFunc_(int T, int R, bool checked)
+static CV_ALWAYS_INLINE TKernel getDivFuncImpl_(int T, int R, bool checked)
 {
     KernelFunc fptr = nullptr;
     visitDepth(T, [&](auto dTag) CV_LAMBDA_ALWAYS_INLINE {
@@ -1293,10 +1294,11 @@ TKernel getDivFunc_(int T, int R, bool checked)
     });
     return {fptr, nullptr, 0};
 }
+TKernel getDivFunc_(int T, int R, bool checked) { return getDivFuncImpl_(T, R, checked); }
 
 // min / max: T x T -> T for every depth. Op = EwMin or EwMax.
 template<class Op>
-static TKernel getMinMaxFunc(int T)
+static CV_ALWAYS_INLINE TKernel getMinMaxFunc(int T)
 {
     KernelFunc fptr = nullptr;
     visitDepth(T, [&](auto dTag) CV_LAMBDA_ALWAYS_INLINE {
@@ -1309,7 +1311,7 @@ static TKernel getMinMaxFunc(int T)
 // absdiff: |a-b|, T x T -> R.
 // Signed T has TWO outputs: R==T -> EwAbsdiffS (saturating |a-b| kept in the signed range);
 // R==(unsigned type of the same width) -> EwAbsdiff (true |a-b| for an explicit unsigned dst).
-TKernel getAbsdiffFunc_(int T, int R)
+static CV_ALWAYS_INLINE TKernel getAbsdiffFuncImpl_(int T, int R)
 {
     KernelFunc fptr = nullptr;
     visitDepth(T, [&](auto dTag) CV_LAMBDA_ALWAYS_INLINE {
@@ -1327,10 +1329,11 @@ TKernel getAbsdiffFunc_(int T, int R)
     });
     return {fptr, nullptr, 0};
 }
+TKernel getAbsdiffFunc_(int T, int R) { return getAbsdiffFuncImpl_(T, R); }
 
 // compare: T x T -> u8 mask.
 template<class Cmp>
-static KernelFunc compareByType(int T)
+static CV_ALWAYS_INLINE KernelFunc compareByType(int T)
 {
     // CV_Bool is logical, not a one-byte integer: compare it as (x != 0), so a non-canonical
     // byte compares equal to 1 rather than above it.
@@ -1349,7 +1352,7 @@ static KernelFunc compareByType(int T)
     return fptr;
 }
 
-TKernel getCmpFunc_(TOp op, int T)
+static CV_ALWAYS_INLINE TKernel getCmpFuncImpl_(TOp op, int T)
 {
     // Only 4 physical kernels (eq/ne/gt/ge): LT/LE reuse GT/GE with the operands swapped
     // (a<b == b>a, a<=b == b>=a) via the EW_KERNEL_SWAP01 flag, honored by the executor.
@@ -1367,6 +1370,7 @@ TKernel getCmpFunc_(TOp op, int T)
     }
     return {f, nullptr, flags};
 }
+TKernel getCmpFunc_(TOp op, int T) { return getCmpFuncImpl_(op, T); }
 
 // ===========================================================================
 // OP_AND / OP_OR / OP_XOR / OP_NOT: bitwise, type-agnostic (by element size)
@@ -1418,7 +1422,7 @@ static int notKernel(const void* src0_, size_t s0y, size_t s0x,
 }
 
 template<class Op>
-static KernelFunc bitwiseByEsz(int esz)
+static CV_ALWAYS_INLINE KernelFunc bitwiseByEsz(int esz)
 {
     switch (esz)
     {
@@ -1447,7 +1451,7 @@ TKernel getBitwiseFunc_(TOp op, int esz)
     return {f, nullptr, 0};
 }
 
-TKernel getNotFunc_(int depth)
+static CV_ALWAYS_INLINE TKernel getNotFuncImpl_(int depth)
 {
     KernelFunc f = nullptr;
     if (depth == CV_Bool)
@@ -1462,6 +1466,7 @@ TKernel getNotFunc_(int depth)
     }
     return {f, nullptr, 0};
 }
+TKernel getNotFunc_(int depth) { return getNotFuncImpl_(depth); }
 
 // ===========================================================================
 // OP_ADDW (addWeighted): dst = a*alpha + b*beta + gamma, params[0..2] = {alpha, beta, gamma}. Two fused
@@ -1547,7 +1552,7 @@ static int addWeightedKernel(const void* src0_, size_t s0y, size_t s0x,
 
 // addWeighted dispatch: f32 SIMD for !float_wide (CV_16BF always promotes to CV_32F);
 // f64 (SIMD if CV_SIMD_64F, else scalar) for 32-bit ints and 64-bit types.
-TKernel getAddWeightedFunc_(int T, int R)
+static CV_ALWAYS_INLINE TKernel getAddWeightedFuncImpl_(int T, int R)
 {
     KernelFunc f = nullptr;
     visitDepth(T, [&](auto dTag) CV_LAMBDA_ALWAYS_INLINE {
@@ -1577,6 +1582,7 @@ TKernel getAddWeightedFunc_(int T, int R)
     });
     return {f, nullptr, 0};
 }
+TKernel getAddWeightedFunc_(int T, int R) { return getAddWeightedFuncImpl_(T, R); }
 
 // ===========================================================================
 // OP_SELECT: dst = (mask != 0) ? a : b

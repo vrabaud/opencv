@@ -84,7 +84,10 @@ static bool ocl_convertScaleAbs( InputArray _src, OutputArray _dst, double alpha
 
 #endif
 
-void convertScaleAbs(InputArray _src, OutputArray _dst, double alpha, double beta)
+namespace detail {
+using CvtScaleAbsGetter = BinaryFunc (*)(int);
+void convertScaleAbsImpl(InputArray _src, OutputArray _dst, double alpha, double beta,
+                         CvtScaleAbsGetter getFunc)
 {
     CV_INSTRUMENT_REGION();
 
@@ -96,7 +99,7 @@ void convertScaleAbs(InputArray _src, OutputArray _dst, double alpha, double bet
     double scale[] = {alpha, beta};
     _dst.create( src.size, CV_8UC(cn) );
     Mat dst = _dst.getMat();
-    BinaryFunc func = getCvtScaleAbsFunc(src.depth());
+    BinaryFunc func = getFunc(src.depth());
     CV_Assert( func != 0 );
 
     if( src.dims <= 2 )
@@ -114,6 +117,12 @@ void convertScaleAbs(InputArray _src, OutputArray _dst, double alpha, double bet
         for( size_t i = 0; i < it.nplanes; i++, ++it )
             func( ptrs[0], 0, 0, 0, ptrs[1], 0, sz, scale );
     }
+}
+}  // namespace detail
+
+void convertScaleAbs(InputArray _src, OutputArray _dst, double alpha, double beta)
+{
+    detail::convertScaleAbsImpl(_src, _dst, alpha, beta, &getCvtScaleAbsFunc);
 }
 
 } // namespace

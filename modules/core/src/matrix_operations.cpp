@@ -820,7 +820,25 @@ static CV_ALWAYS_INLINE ReduceFunc selectReduceFunc(int dim, int op, int sdepth,
 }
 } // namespace cv
 
-void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
+namespace cv::detail {
+struct ReduceOps {
+    ReduceFunc (*getFunc)(int dim, int op, int sdepth, int ddepth);
+    void (*reduceND)(InputArray, OutputArray, const ReduceParams&);
+    void (*avgConvert)(const Mat&, OutputArray, int, double);
+};
+
+template <int StaticOp>
+static ReduceFunc getReduceFuncStatic_(int dim, int op, int sdepth, int ddepth)
+{
+    return selectReduceFunc(dim, StaticOp == REDUCE_AVG ? REDUCE_SUM : (StaticOp >= 0 ? StaticOp : op), sdepth, ddepth);
+}
+
+static void reduceAvgConvert_(const Mat& temp, OutputArray dst, int rtype, double scale)
+{
+    temp.convertTo(dst, rtype, scale);
+}
+
+static void reduceImpl(InputArray _src, OutputArray _dst, int dim, int op, int dtype, const ReduceOps& ops)
 {
     CV_INSTRUMENT_REGION();
 
@@ -828,7 +846,7 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
     {
         CV_CheckGE(dim, -_src.dims(), "reduce: dim is out of range");
         CV_CheckLT(dim, _src.dims(), "reduce: dim is out of range");
-        cv::reduce(_src, _dst, cv::ReduceParams(op, {dim}, true, dtype < 0 && _dst.fixedType() ? _dst.depth() : dtype));
+        ops.reduceND(_src, _dst, cv::ReduceParams(op, {dim}, true, dtype < 0 && _dst.fixedType() ? _dst.depth() : dtype));
         return;
     }
     int op0 = op;
@@ -909,7 +927,7 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
             func = dim == 0 ? reduceR_<schar, double, OpAdd<double> > : reduceC_<schar, double, OpAdd<double> >;
     }
     else
-        func = selectReduceFunc(dim, op, sdepth, ddepth);
+        func = ops.getFunc(dim, op, sdepth, ddepth);
 
     if( !func )
         CV_Error( cv::Error::StsUnsupportedFormat,
@@ -917,8 +935,19 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
 
     func( src, temp );
 
-    if( op0 == REDUCE_AVG )
-        temp.convertTo(dst, dst.type(), 1./(dim == 0 ? src.rows : src.cols));
+    if( op0 == REDUCE_AVG && ops.avgConvert )
+        ops.avgConvert(temp, dst, dst.type(), 1./(dim == 0 ? src.rows : src.cols));
+}
+}  // namespace cv::detail
+
+void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
+{
+    static constexpr detail::ReduceOps kDynOps = {
+        &detail::getReduceFuncStatic_<-1>,
+        static_cast<void (*)(InputArray, OutputArray, const ReduceParams&)>(&cv::reduce),
+        &detail::reduceAvgConvert_,
+    };
+    detail::reduceImpl(_src, _dst, dim, op, dtype, kDynOps);
 }
 
 

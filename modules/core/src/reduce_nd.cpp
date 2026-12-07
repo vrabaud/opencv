@@ -497,7 +497,7 @@ template<typename A> static void fillResult(A* res, int64 n, A v)
         res[i] = v;
 }
 
-template<typename A> static void runOp(const Plan& pl, int op, A* res)
+template<typename A> static CV_ALWAYS_INLINE void runOp(const Plan& pl, int op, A* res)
 {
     if (pl.count == 0)
     {
@@ -529,7 +529,7 @@ template<typename A> static void runOp(const Plan& pl, int op, A* res)
     }
 }
 
-template<typename A> static void runMinMax(const Plan& pl, int op, A* res)
+template<typename A> static CV_ALWAYS_INLINE void runMinMax(const Plan& pl, int op, A* res)
 {
     if (pl.count == 0)
         fillResult(res, pl.nout, op == REDUCE_MAX ? OpMax<A>::init() : OpMin<A>::init());
@@ -539,9 +539,18 @@ template<typename A> static void runMinMax(const Plan& pl, int op, A* res)
         runPass<A, OpMin<A>, Plain<A, OpMin<A> > >(pl, res, nullptr);
 }
 
-static void dispatch(const Plan& pl, int op, uchar* res)
+template<int StaticOp>
+static void dispatch(const Plan& pl, int op_, uchar* res)
 {
+    const int op = StaticOp >= 0 ? StaticOp : op_;
     const bool minmax = op == REDUCE_MAX || op == REDUCE_MIN;
+    if (!minmax)
+    {
+        if (pl.adepth == CV_32F) runOp<float>(pl, op, (float*)res);
+        else if (pl.adepth == CV_64F) runOp<double>(pl, op, (double*)res);
+        else CV_Error(Error::StsInternal, "reduce: unexpected accumulator depth");
+        return;
+    }
     switch (pl.adepth)
     {
     case CV_32F:
@@ -583,7 +592,8 @@ ReduceParams::ReduceParams(int _rtype, const std::vector<int>& _axes, bool _keep
 {
 }
 
-void reduce(InputArray _src, OutputArray _dst, const ReduceParams& params)
+using ReduceNDDispatchFn = void (*)(const Plan&, int, uchar*);
+static void reduceNDImpl(InputArray _src, OutputArray _dst, const ReduceParams& params, ReduceNDDispatchFn dispatchFn)
 {
     CV_INSTRUMENT_REGION();
 
@@ -743,7 +753,7 @@ void reduce(InputArray _src, OutputArray _dst, const ReduceParams& params)
         pl.nk = 1;
     }
 
-    dispatch(pl, op, res);
+    dispatchFn(pl, op, res);
 
     if (!direct)
     {
@@ -752,6 +762,11 @@ void reduce(InputArray _src, OutputArray _dst, const ReduceParams& params)
             r = Mat(0, nullptr, CV_MAKETYPE(pl.adepth, cn), resMat.data);
         r.convertTo(dst, ddepth);
     }
+}
+
+void reduce(InputArray _src, OutputArray _dst, const ReduceParams& params)
+{
+    reduceNDImpl(_src, _dst, params, &dispatch<-1>);
 }
 
 } // namespace cv

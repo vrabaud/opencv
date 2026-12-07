@@ -133,14 +133,19 @@ static bool ocl_convertTo(InputArray src_, OutputArray dst_, int ddepth, bool no
 }
 #endif
 
-void Mat::convertTo(OutputArray dst, int type_, double alpha, double beta) const
+namespace detail {
+using ConvertFuncGetter = BinaryFunc (*)(int, int);
+void convertToImpl(const Mat& src_mat, OutputArray dst, int type_, double alpha, double beta,
+                   ConvertFuncGetter getNoScale, ConvertFuncGetter getScale)
 {
+    const int dims = src_mat.dims;
+    const MatSize& size = src_mat.size;
     CV_INSTRUMENT_REGION();
 
-    if (empty())
+    if (src_mat.empty())
     {
-        int ddepth = type_ >= 0 ? CV_MAT_DEPTH(type_) : (dst.fixedType() ? dst.depth() : depth());
-        const int dtype = CV_MAKETYPE(ddepth, channels());
+        int ddepth = type_ >= 0 ? CV_MAT_DEPTH(type_) : (dst.fixedType() ? dst.depth() : src_mat.depth());
+        const int dtype = CV_MAKETYPE(ddepth, src_mat.channels());
 
         dst.release();
         bool allowTransposed = dims == 1 ||
@@ -150,7 +155,7 @@ void Mat::convertTo(OutputArray dst, int type_, double alpha, double beta) const
         return;
     }
 
-    int stype = type();
+    int stype = src_mat.type();
     int sdepth = CV_MAT_DEPTH(stype);
 
     int ddepth = sdepth;
@@ -162,17 +167,22 @@ void Mat::convertTo(OutputArray dst, int type_, double alpha, double beta) const
     bool noScale = std::fabs(alpha - 1) < DBL_EPSILON && std::fabs(beta) < DBL_EPSILON;
     if (sdepth == ddepth && noScale)
     {
-        copyTo(dst);
-        return;
+        if (!dst.fixedType() || dst.depth() == ddepth)
+        {
+            copyToSameType(src_mat, dst);
+            return;
+        }
+        CV_Assert(src_mat.channels() == dst.channels());
+        ddepth = dst.depth();
     }
 
     CV_OCL_RUN(dims <= 2 && dst.isUMat(),
-               ocl_convertTo(*this, dst, ddepth, noScale, alpha, beta))
+               ocl_convertTo(src_mat, dst, ddepth, noScale, alpha, beta))
 
-    int cn = channels();
+    int cn = src_mat.channels();
     int dtype = CV_MAKETYPE(ddepth, cn);
 
-    Mat src = *this;
+    Mat src = src_mat;
     bool allowTransposed = dims == 1 ||
         dst.kind() == _InputArray::STD_VECTOR ||
         (dst.fixedSize() && dst.dims() == 1);
@@ -188,7 +198,7 @@ void Mat::convertTo(OutputArray dst, int type_, double alpha, double beta) const
         CALL_HAL(convertScale, cv_hal_convertScale, src.data, 0, dstMat.data, 0, (int)src.total() * cn, 1, sdepth, ddepth, alpha, beta);
     }
 
-    BinaryFunc func = noScale ? getConvertFunc(sdepth, ddepth) : getConvertScaleFunc(sdepth, ddepth);
+    BinaryFunc func = (noScale && getNoScale) ? getNoScale(sdepth, ddepth) : getScale(sdepth, ddepth);
     double scale[] = {alpha, beta};
     CV_Assert( func != 0 );
 
@@ -207,6 +217,12 @@ void Mat::convertTo(OutputArray dst, int type_, double alpha, double beta) const
         for( size_t i = 0; i < it.nplanes; i++, ++it )
             func(ptrs[0], 1, 0, 0, ptrs[1], 1, sz, scale);
     }
+}
+}  // namespace detail
+
+void Mat::convertTo(OutputArray dst, int type_, double alpha, double beta) const
+{
+    detail::convertToImpl(*this, dst, type_, alpha, beta, &getConvertFunc, &getConvertScaleFunc);
 }
 
 void UMat::convertTo(OutputArray dst, int type_, double alpha, double beta) const

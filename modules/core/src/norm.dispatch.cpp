@@ -299,7 +299,69 @@ static NormDiffFunc getNormDiffFunc(int normType, int depth) {
     CV_CPU_DISPATCH(getNormDiffFunc, (normType, depth), CV_CPU_DISPATCH_MODES_ALL);
 }
 
-double norm( InputArray _src, int normType, InputArray _mask )
+namespace detail {
+using NormFuncGetter = NormFunc (*)(int, int);
+using NormDiffFuncGetter = NormDiffFunc (*)(int, int);
+using NormHamming1Fn = double (*)(const Mat&, const Mat&, int);
+using NormHamming2Fn = double (*)(const Mat&, const Mat&, const Mat&, int);
+
+double normHamming1Unmasked(const Mat& src, const Mat&, int normType)
+{
+    int cellSize = normType == NORM_HAMMING ? 1 : 2;
+    if (src.isContinuous())
+    {
+        size_t len = src.total() * src.channels();
+        if (len == (size_t)(int)len)
+            return hal::normHamming(src.ptr<uchar>(), (int)len, cellSize);
+    }
+    const Mat* arrays[] = {&src, 0};
+    uchar* ptrs[1] = {};
+    NAryMatIterator it(arrays, ptrs);
+    int total = (int)it.size, result = 0;
+    for (size_t i = 0; i < it.nplanes; i++, ++it)
+        result += hal::normHamming(ptrs[0], total, cellSize);
+    return result;
+}
+
+static double normHamming1Masked_(const Mat& src, const Mat& mask, int normType)
+{
+    if (!mask.empty())
+    {
+        Mat temp;
+        bitwise_and(src, mask, temp);
+        return normHamming1Unmasked(temp, Mat(), normType);
+    }
+    return normHamming1Unmasked(src, mask, normType);
+}
+
+double normHamming2Unmasked(const Mat& src1, const Mat& src2, const Mat&, int normType)
+{
+    int cellSize = normType == NORM_HAMMING ? 1 : 2;
+    const Mat* arrays[] = {&src1, &src2, 0};
+    uchar* ptrs[2] = {};
+    NAryMatIterator it(arrays, ptrs);
+    int total = (int)it.size, result = 0;
+    for (size_t i = 0; i < it.nplanes; i++, ++it)
+        result += hal::normHamming(ptrs[0], ptrs[1], total, cellSize);
+    return result;
+}
+
+static double normHamming2Masked_(const Mat& src1, const Mat& src2, const Mat& mask, int normType)
+{
+    if (!mask.empty())
+    {
+        Mat temp;
+        bitwise_xor(src1, src2, temp);
+        bitwise_and(temp, mask, temp);
+        return normHamming1Unmasked(temp, Mat(), normType);
+    }
+    return normHamming2Unmasked(src1, src2, mask, normType);
+}
+}  // namespace detail
+
+namespace detail {
+double normImpl(InputArray _src, int normType, InputArray _mask,
+                NormFuncGetter getFunc, NormHamming1Fn hammingFn)
 {
     CV_INSTRUMENT_REGION();
 
@@ -334,7 +396,12 @@ double norm( InputArray _src, int normType, InputArray _mask )
         CALL_HAL_RET(norm, cv_hal_norm, result, src.data, 0, mask.data, 0, (int)src.total(), 1, src.type(), normType);
     }
 
-    NormFunc func = getNormFunc(normType >> 1, depth);
+    if (normType == NORM_HAMMING || normType == NORM_HAMMING2)
+    {
+        CV_Assert(hammingFn != nullptr);
+        return hammingFn(src, mask, normType);
+    }
+    NormFunc func = getFunc(normType >> 1, depth);
     CV_Assert( (normType >> 1) >= 3 || func != 0 );
 
     if( src.isContinuous() && mask.empty() )
@@ -359,48 +426,10 @@ double norm( InputArray _src, int normType, InputArray _mask )
                     return result;
                 }
             }
-            if( depth == CV_8U )
-            {
-                const uchar* data = src.ptr<uchar>();
-
-                if( normType == NORM_HAMMING )
-                {
-                    return hal::normHamming(data, (int)len, 1);
-                }
-
-                if( normType == NORM_HAMMING2 )
-                {
-                    return hal::normHamming(data, (int)len, 2);
-                }
-            }
         }
     }
 
     CV_Assert( mask.empty() || mask.type() == CV_8U || mask.type() == CV_8S || mask.type() == CV_Bool );
-
-    if( normType == NORM_HAMMING || normType == NORM_HAMMING2 )
-    {
-        if( !mask.empty() )
-        {
-            Mat temp;
-            bitwise_and(src, mask, temp);
-            return norm(temp, normType);
-        }
-        int cellSize = normType == NORM_HAMMING ? 1 : 2;
-
-        const Mat* arrays[] = {&src, 0};
-        uchar* ptrs[1] = {};
-        NAryMatIterator it(arrays, ptrs);
-        int total = (int)it.size;
-        int result = 0;
-
-        for( size_t i = 0; i < it.nplanes; i++, ++it )
-        {
-            result += hal::normHamming(ptrs[0], total, cellSize);
-        }
-
-        return result;
-    }
 
     const Mat* arrays[] = {&src, &mask, 0};
     uchar* ptrs[2] = {};
@@ -476,6 +505,12 @@ double norm( InputArray _src, int normType, InputArray _mask )
 
     return result.d;
 }
+} // namespace detail
+
+double norm( InputArray _src, int normType, InputArray _mask )
+{
+    return detail::normImpl(_src, normType, _mask, &getNormFunc, &detail::normHamming1Masked_);
+}
 
 //==================================================================================================
 
@@ -537,7 +572,10 @@ static bool ocl_norm( InputArray _src1, InputArray _src2, int normType, InputArr
 }  // ocl_norm()
 #endif  // HAVE_OPENCL
 
-double norm( InputArray _src1, InputArray _src2, int normType, InputArray _mask )
+namespace detail {
+double normDiffImpl(InputArray _src1, InputArray _src2, int normType, InputArray _mask,
+                    NormDiffFuncGetter getDiffFunc, NormFuncGetter getSingleFunc,
+                    NormHamming2Fn hamming2Fn, NormHamming1Fn hamming1Fn)
 {
     CV_INSTRUMENT_REGION();
 
@@ -572,7 +610,10 @@ double norm( InputArray _src1, InputArray _src2, int normType, InputArray _mask 
 
     if( normType & NORM_RELATIVE )
     {
-        return norm(_src1, _src2, normType & ~NORM_RELATIVE, _mask)/(norm(_src2, normType, _mask) + DBL_EPSILON);
+        CV_Assert(getSingleFunc != nullptr);
+        int base = normType & ~NORM_RELATIVE;
+        return normDiffImpl(_src1, _src2, base, _mask, getDiffFunc, nullptr, hamming2Fn, nullptr) /
+               (normImpl(_src2, base, _mask, getSingleFunc, hamming1Fn) + DBL_EPSILON);
     }
 
     normType &= 7;
@@ -580,7 +621,12 @@ double norm( InputArray _src1, InputArray _src2, int normType, InputArray _mask 
                normType == NORM_L2 || normType == NORM_L2SQR ||
               ((normType == NORM_HAMMING || normType == NORM_HAMMING2) && src1.type() == CV_8U) );
 
-    NormDiffFunc func = getNormDiffFunc(normType >> 1, depth);
+    if (normType == NORM_HAMMING || normType == NORM_HAMMING2)
+    {
+        CV_Assert(hamming2Fn != nullptr);
+        return hamming2Fn(src1, src2, mask, normType);
+    }
+    NormDiffFunc func = getDiffFunc(normType >> 1, depth);
     CV_Assert( (normType >> 1) >= 3 || func != 0 );
 
     if( src1.isContinuous() && src2.isContinuous() && mask.empty() )
@@ -610,31 +656,6 @@ double norm( InputArray _src1, InputArray _src2, int normType, InputArray _mask 
     }
 
     CV_Assert( mask.empty() || mask.type() == CV_8U || mask.type() == CV_8S || mask.type() == CV_Bool );
-
-    if( normType == NORM_HAMMING || normType == NORM_HAMMING2 )
-    {
-        if( !mask.empty() )
-        {
-            Mat temp;
-            bitwise_xor(src1, src2, temp);
-            bitwise_and(temp, mask, temp);
-            return norm(temp, normType);
-        }
-        int cellSize = normType == NORM_HAMMING ? 1 : 2;
-
-        const Mat* arrays[] = {&src1, &src2, 0};
-        uchar* ptrs[2] = {};
-        NAryMatIterator it(arrays, ptrs);
-        int total = (int)it.size;
-        int result = 0;
-
-        for( size_t i = 0; i < it.nplanes; i++, ++it )
-        {
-            result += hal::normHamming(ptrs[0], ptrs[1], total, cellSize);
-        }
-
-        return result;
-    }
 
     const Mat* arrays[] = {&src1, &src2, &mask, 0};
     uchar* ptrs[3] = {};
@@ -711,6 +732,13 @@ double norm( InputArray _src1, InputArray _src2, int normType, InputArray _mask 
         return std::sqrt(result.d);
 
     return result.d;
+}
+} // namespace detail
+
+double norm( InputArray _src1, InputArray _src2, int normType, InputArray _mask )
+{
+    return detail::normDiffImpl(_src1, _src2, normType, _mask, &getNormDiffFunc, &getNormFunc,
+                                &detail::normHamming2Masked_, &detail::normHamming1Masked_);
 }
 
 cv::Hamming::ResultType Hamming::operator()( const unsigned char* a, const unsigned char* b, int size ) const
