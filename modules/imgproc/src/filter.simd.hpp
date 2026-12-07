@@ -85,6 +85,25 @@ Ptr<BaseFilter> getLinearFilter(
         const Mat& filter_kernel, Point anchor,
         double delta, int bits);
 
+template <typename Spec>
+Ptr<BaseRowFilter> getLinearRowFilter(
+        int srcType, int bufType,
+        const Mat& kernel, int anchor,
+        int symmetryType);
+
+template <typename Spec>
+Ptr<BaseColumnFilter> getLinearColumnFilter(
+        int bufType, int dstType,
+        const Mat& kernel, int anchor,
+        int symmetryType, double delta,
+        int bits);
+
+template <typename Spec>
+Ptr<BaseFilter> getLinearFilter(
+        int srcType, int dstType,
+        const Mat& filter_kernel, Point anchor,
+        double delta, int bits);
+
 
 #ifndef CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY
 
@@ -3690,12 +3709,40 @@ static CV_ALWAYS_INLINE Ptr<BaseColumnFilter> getLinearColumnFilterImpl(
         bufType, dstType));
 }
 
+template <typename Spec>
+Ptr<BaseRowFilter> getLinearRowFilter(int srcType, int bufType, const Mat& kernel, int anchor, int symmetryType) {
+    return getLinearRowFilterImpl(CV_MAKETYPE(Spec::kS, CV_MAT_CN(srcType)),
+                                  CV_MAKETYPE(Spec::kD, CV_MAT_CN(bufType)),
+                                  kernel, anchor, symmetryType);
+}
+template <typename Spec>
+Ptr<BaseColumnFilter> getLinearColumnFilter(int bufType, int dstType, const Mat& kernel, int anchor, int symmetryType, double delta, int bits) {
+    return getLinearColumnFilterImpl(CV_MAKETYPE(Spec::kS, CV_MAT_CN(bufType)),
+                                     CV_MAKETYPE(Spec::kD, CV_MAT_CN(dstType)),
+                                     kernel, anchor, symmetryType, delta, bits);
+}
 Ptr<BaseRowFilter> getLinearRowFilter(int srcType, int bufType, const Mat& kernel, int anchor, int symmetryType) {
     return getLinearRowFilterImpl(srcType, bufType, kernel, anchor, symmetryType);
 }
 Ptr<BaseColumnFilter> getLinearColumnFilter(int bufType, int dstType, const Mat& kernel, int anchor, int symmetryType, double delta, int bits) {
     return getLinearColumnFilterImpl(bufType, dstType, kernel, anchor, symmetryType, delta, bits);
 }
+
+#define CV_INST_LIN_ROW_(S, B) \
+    template Ptr<BaseRowFilter> getLinearRowFilter<cv::detail::StaticSpec<S, B>>(int, int, const Mat&, int, int);
+CV_INST_LIN_ROW_(CV_8U, CV_32S)  CV_INST_LIN_ROW_(CV_8U, CV_32F)  CV_INST_LIN_ROW_(CV_8U, CV_64F)
+CV_INST_LIN_ROW_(CV_16U, CV_32F) CV_INST_LIN_ROW_(CV_16U, CV_64F)
+CV_INST_LIN_ROW_(CV_16S, CV_32F) CV_INST_LIN_ROW_(CV_16S, CV_64F)
+CV_INST_LIN_ROW_(CV_32F, CV_32F) CV_INST_LIN_ROW_(CV_32F, CV_64F) CV_INST_LIN_ROW_(CV_64F, CV_64F)
+#undef CV_INST_LIN_ROW_
+
+#define CV_INST_LIN_COL_(B, D) \
+    template Ptr<BaseColumnFilter> getLinearColumnFilter<cv::detail::StaticSpec<B, D>>(int, int, const Mat&, int, int, double, int);
+CV_INST_LIN_COL_(CV_32S, CV_8U)  CV_INST_LIN_COL_(CV_32F, CV_8U)  CV_INST_LIN_COL_(CV_64F, CV_8U)
+CV_INST_LIN_COL_(CV_32F, CV_16U) CV_INST_LIN_COL_(CV_64F, CV_16U)
+CV_INST_LIN_COL_(CV_32S, CV_16S) CV_INST_LIN_COL_(CV_32F, CV_16S) CV_INST_LIN_COL_(CV_64F, CV_16S)
+CV_INST_LIN_COL_(CV_32F, CV_32F) CV_INST_LIN_COL_(CV_64F, CV_64F)
+#undef CV_INST_LIN_COL_
 
 template<typename ST, class CastOp, class VecOp> struct Filter2D : public BaseFilter
 {
@@ -3856,9 +3903,24 @@ static CV_ALWAYS_INLINE Ptr<BaseFilter> getLinearFilterImpl(
         srcType, dstType));
 }
 
+template <typename Spec>
+Ptr<BaseFilter> getLinearFilter(int srcType, int dstType, const Mat& _kernel, Point anchor, double delta, int bits) {
+    return getLinearFilterImpl(CV_MAKETYPE(Spec::kS, CV_MAT_CN(srcType)),
+                               CV_MAKETYPE(Spec::kD, CV_MAT_CN(dstType)),
+                               _kernel, anchor, delta, bits);
+}
 Ptr<BaseFilter> getLinearFilter(int srcType, int dstType, const Mat& _kernel, Point anchor, double delta, int bits) {
     return getLinearFilterImpl(srcType, dstType, _kernel, anchor, delta, bits);
 }
+
+#define CV_INST_LIN_F2D_(S, D) \
+    template Ptr<BaseFilter> getLinearFilter<cv::detail::StaticSpec<S, D>>(int, int, const Mat&, Point, double, int);
+CV_INST_LIN_F2D_(CV_8U, CV_8U)   CV_INST_LIN_F2D_(CV_8U, CV_16U)  CV_INST_LIN_F2D_(CV_8U, CV_16S)
+CV_INST_LIN_F2D_(CV_8U, CV_32F)  CV_INST_LIN_F2D_(CV_8U, CV_64F)
+CV_INST_LIN_F2D_(CV_16U, CV_16U) CV_INST_LIN_F2D_(CV_16U, CV_32F) CV_INST_LIN_F2D_(CV_16U, CV_64F)
+CV_INST_LIN_F2D_(CV_16S, CV_16S) CV_INST_LIN_F2D_(CV_16S, CV_32F) CV_INST_LIN_F2D_(CV_16S, CV_64F)
+CV_INST_LIN_F2D_(CV_32F, CV_32F) CV_INST_LIN_F2D_(CV_64F, CV_64F)
+#undef CV_INST_LIN_F2D_
 
 #endif
 CV_CPU_OPTIMIZATION_NAMESPACE_END

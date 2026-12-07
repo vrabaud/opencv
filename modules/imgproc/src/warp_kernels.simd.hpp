@@ -111,6 +111,8 @@ namespace cv{
 CV_CPU_OPTIMIZATION_NAMESPACE_BEGIN
 
 ImgWarpFunc getBicubicWarpFunc_(int type);
+template <int StaticType>
+ImgWarpFunc getBicubicWarpFunc_(int type);
 
 void warpAffineNearestInvoker_8UC1(const uint8_t *src_data, size_t src_step, int src_rows, int src_cols,
                                    uint8_t *dst_data, size_t dst_step, int dst_rows, int dst_cols,
@@ -8522,7 +8524,19 @@ static CV_ALWAYS_INLINE ImgWarpFunc getBicubicWarpFuncImpl_(int type)
     }
 }
 
+template <int StaticType>
+ImgWarpFunc getBicubicWarpFunc_(int) { return getBicubicWarpFuncImpl_(StaticType); }
+
 ImgWarpFunc getBicubicWarpFunc_(int type) { return getBicubicWarpFuncImpl_(type); }
+
+#define CV_INST_BICUBIC_WARP_D_(D) \
+  template ImgWarpFunc getBicubicWarpFunc_<CV_MAKETYPE(D, 1)>(int); \
+  template ImgWarpFunc getBicubicWarpFunc_<CV_MAKETYPE(D, 2)>(int); \
+  template ImgWarpFunc getBicubicWarpFunc_<CV_MAKETYPE(D, 3)>(int); \
+  template ImgWarpFunc getBicubicWarpFunc_<CV_MAKETYPE(D, 4)>(int);
+CV_INST_BICUBIC_WARP_D_(CV_8U) CV_INST_BICUBIC_WARP_D_(CV_16U) CV_INST_BICUBIC_WARP_D_(CV_16S)
+CV_INST_BICUBIC_WARP_D_(CV_32F) CV_INST_BICUBIC_WARP_D_(CV_64F)
+#undef CV_INST_BICUBIC_WARP_D_
 
 #endif // CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY
 

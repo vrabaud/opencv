@@ -5,6 +5,7 @@
 
 #include "precomp.hpp"
 #include "convert.hpp"
+#include "opencv2/core/private/static_pruning_inst.hpp"
 #include <array>
 #include <utility>
 
@@ -12,6 +13,10 @@ namespace cv {
 CV_CPU_OPTIMIZATION_NAMESPACE_BEGIN
 
 BinaryFunc getCvtScaleAbsFunc(int depth);
+BinaryFunc getConvertScaleFunc(int sdepth, int ddepth);
+template <int StaticD>
+BinaryFunc getCvtScaleAbsFunc(int depth);
+template <typename Spec>
 BinaryFunc getConvertScaleFunc(int sdepth, int ddepth);
 
 #ifndef CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY
@@ -411,6 +416,35 @@ BinaryFunc getConvertScaleFunc(int sdepth_, int ddepth_)
     CV_Assert(func != 0);
     return func;
 }
+
+template <int StaticD>
+BinaryFunc getCvtScaleAbsFunc(int depth_)
+{
+    CV_UNUSED(depth_);
+    BinaryFunc func = nullptr;
+    if constexpr (StaticD >= 0 && StaticD < CV_DEPTH_CURR_MAX)
+        func = getCvtScaleAbsKernel<StaticD>();
+    CV_Assert(func != 0);
+    return func;
+}
+
+#define CV_INST_CSA_SIMD_(D, _) template BinaryFunc getCvtScaleAbsFunc<D>(int);
+CV_FOR_EACH_STATIC_DEPTH_(CV_INST_CSA_SIMD_, 0)
+#undef CV_INST_CSA_SIMD_
+
+template <typename Spec>
+BinaryFunc getConvertScaleFunc(int sdepth_, int ddepth_)
+{
+    BinaryFunc func = cv::detail::lookupTable2D<BinaryFunc, CV_DEPTH_CURR_MAX, CV_DEPTH_CURR_MAX, CvtScaleKernelOf, Spec::kD, Spec::kS>(
+        CV_MAT_DEPTH(ddepth_), CV_MAT_DEPTH(sdepth_));
+    CV_Assert(func != 0);
+    return func;
+}
+
+#define CV_INST_CVTS_SIMD_(D, S) \
+  template BinaryFunc getConvertScaleFunc<cv::detail::StaticSpec<S, D>>(int, int);
+CV_FOR_EACH_STATIC_DEPTH_PAIR_(CV_INST_CVTS_SIMD_)
+#undef CV_INST_CVTS_SIMD_
 
 #endif
 

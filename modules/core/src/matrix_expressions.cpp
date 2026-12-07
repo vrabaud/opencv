@@ -11,6 +11,7 @@
 
 #include "precomp.hpp"
 #include <opencv2/core/utils/logger.hpp>
+#include "opencv2/core/private/static_pruning_inst.hpp"
 
 namespace cv
 {
@@ -153,6 +154,49 @@ public:
 };
 
 static MatOp_Cmp g_MatOp_Cmp;
+
+template <int Depth>
+class MatOp_Cmp_T CV_FINAL : public MatOp
+{
+public:
+    MatOp_Cmp_T() : MatOp(MATOP_CMP) {}
+    virtual ~MatOp_Cmp_T() {}
+
+    bool elementWise(const MatExpr& /*expr*/) const CV_OVERRIDE { return true; }
+    void assign(const MatExpr& e, Mat& m, int _type=-1) const CV_OVERRIDE
+    {
+        Mat temp, &dst = _type == -1 || _type == CV_8U ? m : temp;
+        if (e.b.data)
+            detail::compare<Depth>(e.a, e.b, dst, e.flags);
+        else
+            detail::compare<Depth>(e.a, e.alpha, dst, e.flags);
+        if (dst.data != m.data)
+            detail::convertToImpl(dst, m, _type, 1.0, 0.0,
+                                  &detail::getConvertFunc<CV_8U, -1>, nullptr);
+    }
+};
+
+namespace detail {
+template <int Depth>
+MatExpr makeCmpExpr(int cmpop, const Mat& a, const Mat& b)
+{
+    checkOperandsExist(a, b);
+    static const MatOp_Cmp_T<Depth> op;
+    return MatExpr(&op, cmpop, a, b, Mat(), 1, 1);
+}
+template <int Depth>
+MatExpr makeCmpExpr(int cmpop, const Mat& a, double s)
+{
+    checkOperandsExist(a);
+    static const MatOp_Cmp_T<Depth> op;
+    return MatExpr(&op, cmpop, a, Mat(), Mat(), s, 1);
+}
+#define CV_INST_MAKE_CMP_EXPR_(D, _) \
+  template MatExpr makeCmpExpr<D>(int, const Mat&, const Mat&); \
+  template MatExpr makeCmpExpr<D>(int, const Mat&, double);
+CV_FOR_EACH_STATIC_DEPTH_(CV_INST_MAKE_CMP_EXPR_, 0)
+#undef CV_INST_MAKE_CMP_EXPR_
+}  // namespace detail
 
 class MatOp_GEMM CV_FINAL : public MatOp
 {

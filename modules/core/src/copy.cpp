@@ -448,6 +448,12 @@ BinaryFunc getCopyMaskFunc(size_t esz)
     return esz <= 32 && copyMaskTab[esz] ? copyMaskTab[esz] : copyMaskGeneric;
 }
 
+[[noreturn]] void detail::rejectInputArrayType()
+{
+    CV_Error(Error::StsUnsupportedFormat,
+             "Mat::type() is not in cv::InputArray_<...> static type list");
+}
+
 /* dst = src */
 void Mat::copyTo( OutputArray _dst ) const
 {

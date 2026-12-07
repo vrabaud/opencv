@@ -94,6 +94,31 @@ struct MorphOps {
     Ptr<BaseFilter> (*f2d)(int op, int type, InputArray kernel, Point anchor);
 };
 
+template <int StaticOp, int StaticD>
+static Ptr<BaseRowFilter> getMorphRowStatic_(int op, int type, int ksize, int anchor) {
+    using Spec = StaticSpec<StaticOp, StaticD>;
+    CV_CPU_DISPATCH(getMorphologyRowFilter<Spec>, (op, type, ksize, anchor), CV_CPU_DISPATCH_MODES_ALL);
+}
+
+template <int StaticOp, int StaticD>
+static Ptr<BaseColumnFilter> getMorphColStatic_(int op, int type, int ksize, int anchor) {
+    using Spec = StaticSpec<StaticOp, StaticD>;
+    CV_CPU_DISPATCH(getMorphologyColumnFilter<Spec>, (op, type, ksize, anchor), CV_CPU_DISPATCH_MODES_ALL);
+}
+
+template <int StaticOp, int StaticD>
+static Ptr<BaseFilter> getMorphFilterStatic_(int op, int type, InputArray kernel, Point anchor) {
+    using Spec = StaticSpec<StaticOp, StaticD>;
+    Mat km = kernel.getMat();
+    CV_CPU_DISPATCH(getMorphologyFilter<Spec>, (op, type, km, anchor), CV_CPU_DISPATCH_MODES_ALL);
+}
+
+template <int StaticOp, int StaticD>
+static constexpr MorphOps kStaticMorphOps = {
+    &getMorphRowStatic_<StaticOp, StaticD>,
+    &getMorphColStatic_<StaticOp, StaticD>,
+    &getMorphFilterStatic_<StaticOp, StaticD>,
+};
 static constexpr MorphOps kDynamicMorphOps = {
     &getMorphologyRowFilter,
     &getMorphologyColumnFilter,
@@ -1088,6 +1113,23 @@ static void morphOp( int op, InputArray _src, OutputArray _dst,
                (src.isSubmatrix() && !isolated), ops);
 }
 
+namespace detail {
+template <int StaticOp, int StaticDepth>
+void morphOp(InputArray src, OutputArray dst, InputArray kernel,
+             Point anchor, int iterations, int borderType, const Scalar& borderValue) {
+    cv::morphOp(StaticOp, src, dst, kernel, anchor, iterations, borderType, borderValue, kStaticMorphOps<StaticOp, StaticDepth>);
+}
+#define CV_INST_MORPH_OP_(OP) \
+  template void morphOp<OP, CV_8U>(InputArray, OutputArray, InputArray, Point, int, int, const Scalar&); \
+  template void morphOp<OP, CV_16U>(InputArray, OutputArray, InputArray, Point, int, int, const Scalar&); \
+  template void morphOp<OP, CV_16S>(InputArray, OutputArray, InputArray, Point, int, int, const Scalar&); \
+  template void morphOp<OP, CV_32F>(InputArray, OutputArray, InputArray, Point, int, int, const Scalar&); \
+  template void morphOp<OP, CV_64F>(InputArray, OutputArray, InputArray, Point, int, int, const Scalar&);
+CV_INST_MORPH_OP_(MORPH_ERODE)
+CV_INST_MORPH_OP_(MORPH_DILATE)
+#undef CV_INST_MORPH_OP_
+} // namespace detail
+
 void erode( InputArray src, OutputArray dst, InputArray kernel,
                 Point anchor, int iterations,
                 int borderType, const Scalar& borderValue )
@@ -1399,6 +1441,45 @@ static void morphologyExImpl(InputArray _src, OutputArray _dst, int op,
         CV_Error( cv::Error::StsBadArg, "unknown morphological operation" );
     }
 }
+static void morphHitMissStatic_(const Mat& src, Mat& dst, const Mat& kernel,
+                                Point anchor, int iterations, int borderType,
+                                const Scalar& borderValue) {
+    CV_Assert(src.type() == CV_8UC1);
+    if (countNonZero(kernel) <= 0) {
+        copyToSameType(src, dst);
+        return;
+    }
+    Mat1b k1, k2, e1, e2;
+    if (!buildHitMissKernels_(kernel, k1, k2))
+        CV_Error(cv::Error::StsUnsupportedFormat, "Unsupported kernel format");
+    if (countNonZero(k1) <= 0)
+        e1 = Mat1b(src.size(), uchar(255));
+    else
+        cv::morphOp(MORPH_ERODE, src, e1, k1, anchor, iterations, borderType, borderValue, kStaticMorphOps<MORPH_ERODE, CV_8U>);
+    if (countNonZero(k2) <= 0)
+        e2 = Mat1b(src.size(), uchar(255));
+    else {
+        Mat1b src_complement;
+        bitwise_not<1>(src, src_complement);
+        cv::morphOp(MORPH_ERODE, src_complement, e2, k2, anchor, iterations, borderType, borderValue, kStaticMorphOps<MORPH_ERODE, CV_8U>);
+    }
+    bitwise_and<1>(e1, e2, dst);
+}
+
+template <int StaticDepth>
+void morphologyEx(InputArray src, OutputArray dst, int op, InputArray kernel,
+                  Point anchor, int iterations, int borderType, const Scalar& borderValue) {
+    morphologyExImpl(src, dst, op, kernel, anchor, iterations, borderType, borderValue,
+                     kStaticMorphOps<MORPH_ERODE, StaticDepth>,
+                     kStaticMorphOps<MORPH_DILATE, StaticDepth>,
+                     &subtract_unmasked<StaticDepth>,
+                     (StaticDepth == CV_8U) ? &morphHitMissStatic_ : nullptr);
+}
+template void morphologyEx<CV_8U>(InputArray, OutputArray, int, InputArray, Point, int, int, const Scalar&);
+template void morphologyEx<CV_16U>(InputArray, OutputArray, int, InputArray, Point, int, int, const Scalar&);
+template void morphologyEx<CV_16S>(InputArray, OutputArray, int, InputArray, Point, int, int, const Scalar&);
+template void morphologyEx<CV_32F>(InputArray, OutputArray, int, InputArray, Point, int, int, const Scalar&);
+template void morphologyEx<CV_64F>(InputArray, OutputArray, int, InputArray, Point, int, int, const Scalar&);
 } // namespace detail
 
 void morphologyEx( InputArray _src, OutputArray _dst, int op,

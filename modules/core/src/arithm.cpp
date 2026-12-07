@@ -49,6 +49,7 @@
 
 #include "precomp.hpp"
 #include "arithm_expr.hpp"   // the new element-wise engine (cv::ew)
+#include "opencv2/core/private/static_pruning_inst.hpp"
 #include "opencl_kernels_core.hpp"
 
 namespace cv
@@ -152,6 +153,9 @@ static ew::TKernel resolveCmp(ew::TOp op, int d0, int d1, int, int rd)
     return (ew::opCategory(op) == ew::CAT_COMPARE && d0 == d1 && rd == CV_8U)
                ? ew::getCmpFunc(op, d0) : ew::TKernel{};
 }
+
+template <ew::TKernel (*Fn)()> static ew::TKernel resolveStatic_(ew::TOp, int, int, int, int) { return Fn(); }
+template <int D> static ew::TKernel resolveCmp(ew::TOp op, int, int, int, int) { return ew::getCmpFunc<D>(op); }
 
 #ifdef HAVE_OPENCL
 
@@ -1233,6 +1237,81 @@ void cv::compare(InputArray _src1, InputArray _src2, OutputArray _dst, int op)
                     op == CMP_GT ? ew::OP_CMP_GT : ew::OP_CMP_GE;
     arithm_op(cmpOp, &resolveCmp, _src1, _src2, _dst, noArray(), CV_8U, /*oclop=*/-1, /*muldiv=*/false);
 }
+
+namespace cv::detail {
+void add_unmasked(InputArray s1, InputArray s2, OutputArray dst, int dtype) { CV_INSTRUMENT_REGION(); arithm_op(ew::OP_ADD, &resolveAdd, s1, s2, dst, noArray(), dtype, OCL_OP_ADD, false); }
+void subtract_unmasked(InputArray s1, InputArray s2, OutputArray dst, int dtype) { CV_INSTRUMENT_REGION(); arithm_op(ew::OP_SUB, &resolveSub, s1, s2, dst, noArray(), dtype, OCL_OP_SUB, false); }
+void bitwise_and_unmasked(InputArray a, InputArray b, OutputArray c) {
+    CV_INSTRUMENT_REGION();
+    CV_OCL_RUN((a.isUMat() || b.isUMat() || c.isUMat()) && a.dims() <= 2 && b.dims() <= 2, bitwise_op_ocl(a, b, c, noArray(), OCL_OP_AND))
+    arithm_op(ew::OP_AND, &resolveAnd, a, b, c, noArray(), -1, -1, false);
+}
+void bitwise_or_unmasked(InputArray a, InputArray b, OutputArray c) {
+    CV_INSTRUMENT_REGION();
+    CV_OCL_RUN((a.isUMat() || b.isUMat() || c.isUMat()) && a.dims() <= 2 && b.dims() <= 2, bitwise_op_ocl(a, b, c, noArray(), OCL_OP_OR))
+    arithm_op(ew::OP_OR, &resolveOr, a, b, c, noArray(), -1, -1, false);
+}
+void bitwise_xor_unmasked(InputArray a, InputArray b, OutputArray c) {
+    CV_INSTRUMENT_REGION();
+    CV_OCL_RUN((a.isUMat() || b.isUMat() || c.isUMat()) && a.dims() <= 2 && b.dims() <= 2, bitwise_op_ocl(a, b, c, noArray(), OCL_OP_XOR))
+    arithm_op(ew::OP_XOR, &resolveXor, a, b, c, noArray(), -1, -1, false);
+}
+void bitwise_not_unmasked(InputArray a, OutputArray c) {
+    CV_INSTRUMENT_REGION();
+    CV_OCL_RUN((a.isUMat() || c.isUMat()) && a.dims() <= 2 && a.depth() != CV_Bool, bitwise_op_ocl(a, a, c, noArray(), OCL_OP_NOT))
+    unary_op(ew::OP_NOT, &resolveNot, a, c, noArray(), -1);
+}
+
+template <int D> void add_unmasked(InputArray s1, InputArray s2, OutputArray dst, int dtype) { arithm_op(ew::OP_ADD, &resolveStatic_<&ew::getAddFunc<D>>, s1, s2, dst, noArray(), dtype, OCL_OP_ADD, false); }
+template <int D> void subtract_unmasked(InputArray s1, InputArray s2, OutputArray dst, int dtype) { arithm_op(ew::OP_SUB, &resolveStatic_<&ew::getSubFunc<D>>, s1, s2, dst, noArray(), dtype, OCL_OP_SUB, false); }
+template <int D> void multiply(InputArray s1, InputArray s2, OutputArray dst, double scale, int dtype) {
+    int oclop = std::fabs(scale - 1.) < DBL_EPSILON ? OCL_OP_MUL : OCL_OP_MUL_SCALE;
+    arithm_op(ew::OP_MUL, &resolveStatic_<&ew::getMulFunc<D>>, s1, s2, dst, noArray(), dtype, oclop, true, Scalar(scale));
+}
+template <int D> void divide(InputArray s1, InputArray s2, OutputArray dst, double scale, int dtype) { arithm_op(ew::OP_DIV, &resolveStatic_<&ew::getDivFunc<D>>, s1, s2, dst, noArray(), dtype, OCL_OP_DIV_SCALE, true, Scalar(scale)); }
+template <int D> void addWeighted(InputArray s1, double alpha, InputArray s2, double beta, double gamma, OutputArray dst, int dtype) { arithm_op(ew::OP_ADDW, &resolveStatic_<&ew::getAddWeightedFunc<D>>, s1, s2, dst, noArray(), dtype, OCL_OP_ADDW, true, Scalar(alpha, beta, gamma)); }
+template <int D> void absdiff(InputArray s1, InputArray s2, OutputArray dst) { arithm_op(ew::OP_ABSDIFF, &resolveStatic_<&ew::getAbsdiffFunc<D>>, s1, s2, dst, noArray(), -1, OCL_OP_ABSDIFF, false); }
+template <int D> void min(InputArray s1, InputArray s2, OutputArray dst) { arithm_op(ew::OP_MIN, &resolveStatic_<&ew::getMinFunc<D>>, s1, s2, dst, noArray(), -1, OCL_OP_MIN, false); }
+template <int D> void max(InputArray s1, InputArray s2, OutputArray dst) { arithm_op(ew::OP_MAX, &resolveStatic_<&ew::getMaxFunc<D>>, s1, s2, dst, noArray(), -1, OCL_OP_MAX, false); }
+template <int D> void compare(InputArray s1, InputArray s2, OutputArray dst, int op) {
+    CV_Assert(op == CMP_LT || op == CMP_LE || op == CMP_EQ || op == CMP_NE || op == CMP_GE || op == CMP_GT);
+    CV_Assert(s1.empty() == s2.empty());
+    if (s1.empty() && s2.empty()) { dst.release(); return; }
+    const bool swapOperands = isScalarArg(s1, s2) && !isScalarArg(s2, s1);
+    if (swapOperands) {
+        op = (op == CMP_LT) ? CMP_GT : (op == CMP_GT) ? CMP_LT :
+             (op == CMP_LE) ? CMP_GE : (op == CMP_GE) ? CMP_LE : op;
+    }
+    ew::TOp cmpOp = op == CMP_EQ ? ew::OP_CMP_EQ : op == CMP_NE ? ew::OP_CMP_NE :
+                    op == CMP_LT ? ew::OP_CMP_LT : op == CMP_LE ? ew::OP_CMP_LE :
+                    op == CMP_GT ? ew::OP_CMP_GT : ew::OP_CMP_GE;
+    arithm_op(cmpOp, &resolveCmp<D>, swapOperands ? s2 : s1, swapOperands ? s1 : s2, dst, noArray(), CV_8U, -1, false);
+}
+#define CV_INST_ARITHM_D_(D, _) \
+  template void add_unmasked<D>(InputArray, InputArray, OutputArray, int); \
+  template void subtract_unmasked<D>(InputArray, InputArray, OutputArray, int); \
+  template void multiply<D>(InputArray, InputArray, OutputArray, double, int); \
+  template void divide<D>(InputArray, InputArray, OutputArray, double, int); \
+  template void addWeighted<D>(InputArray, double, InputArray, double, double, OutputArray, int); \
+  template void absdiff<D>(InputArray, InputArray, OutputArray); \
+  template void min<D>(InputArray, InputArray, OutputArray); \
+  template void max<D>(InputArray, InputArray, OutputArray); \
+  template void compare<D>(InputArray, InputArray, OutputArray, int);
+CV_FOR_EACH_STATIC_DEPTH_(CV_INST_ARITHM_D_, 0)
+#undef CV_INST_ARITHM_D_
+
+template <int E> void bitwise_and(InputArray a, InputArray b, OutputArray c) { arithm_op(ew::OP_AND, &resolveStatic_<&ew::getAndFunc<E>>, a, b, c, noArray(), -1, -1, false); }
+template <int E> void bitwise_or (InputArray a, InputArray b, OutputArray c) { arithm_op(ew::OP_OR,  &resolveStatic_<&ew::getOrFunc<E>>,  a, b, c, noArray(), -1, -1, false); }
+template <int E> void bitwise_xor(InputArray a, InputArray b, OutputArray c) { arithm_op(ew::OP_XOR, &resolveStatic_<&ew::getXorFunc<E>>, a, b, c, noArray(), -1, -1, false); }
+template <int E> void bitwise_not(InputArray a, OutputArray c)               { unary_op (ew::OP_NOT, &resolveStatic_<&ew::getNotFunc<E>>, a, c, noArray(), -1); }
+#define CV_INST_BW_E_(E) \
+  template void bitwise_and<E>(InputArray, InputArray, OutputArray); \
+  template void bitwise_or<E>(InputArray, InputArray, OutputArray); \
+  template void bitwise_xor<E>(InputArray, InputArray, OutputArray); \
+  template void bitwise_not<E>(InputArray, OutputArray);
+CV_INST_BW_E_(1) CV_INST_BW_E_(2) CV_INST_BW_E_(4) CV_INST_BW_E_(8)
+#undef CV_INST_BW_E_
+}  // namespace cv::detail
 
 /****************************************************************************************\
 *                                        inRange                                         *

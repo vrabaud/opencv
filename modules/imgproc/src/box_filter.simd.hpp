@@ -58,6 +58,12 @@ Ptr<FilterEngine> createBoxFilter(int srcType, int dstType, Size ksize,
 
 void blockSum(const Mat& src, Mat& dst, Size ksize, Point anchor,
               const Size &wsz, const Point &ofs, bool normalize, int borderType);
+template <typename Spec>
+Ptr<FilterEngine> createBoxFilter(int srcType, int dstType, Size ksize,
+                                  Point anchor, bool normalize, int borderType);
+template <int StaticD>
+void blockSum(const Mat& src, Mat& dst, Size ksize, Point anchor,
+              const Size &wsz, const Point &ofs, bool normalize, int borderType);
 
 Ptr<BaseRowFilter> getSqrRowSumFilter(int srcType, int sumType, int ksize, int anchor);
 
@@ -1632,10 +1638,25 @@ Ptr<BaseColumnFilter> getColumnSumFilter(int sumType, int dstType, int ksize, in
     return getColumnSumFilterImpl(sumType, dstType, ksize, anchor, scale);
 }
 
+template <typename Spec>
+Ptr<FilterEngine> createBoxFilter(int srcType, int dstType, Size ksize,
+                                  Point anchor, bool normalize, int borderType) {
+    return createBoxFilterImpl(CV_MAKETYPE(Spec::kS, CV_MAT_CN(srcType)),
+                               CV_MAKETYPE(Spec::kD, CV_MAT_CN(dstType)),
+                               ksize, anchor, normalize, borderType);
+}
+
 Ptr<FilterEngine> createBoxFilter(int srcType, int dstType, Size ksize,
                                   Point anchor, bool normalize, int borderType) {
     return createBoxFilterImpl(srcType, dstType, ksize, anchor, normalize, borderType);
 }
+
+#define CV_INST_BOX_SIMD_(S, D) \
+    template Ptr<FilterEngine> createBoxFilter<cv::detail::StaticSpec<S, D>>(int, int, Size, Point, bool, int);
+CV_INST_BOX_SIMD_(CV_8U, CV_8U)  CV_INST_BOX_SIMD_(CV_8U, CV_32F)  CV_INST_BOX_SIMD_(CV_8U, CV_64F)
+CV_INST_BOX_SIMD_(CV_16U, CV_16U) CV_INST_BOX_SIMD_(CV_16S, CV_16S)
+CV_INST_BOX_SIMD_(CV_32S, CV_32S) CV_INST_BOX_SIMD_(CV_32F, CV_32F) CV_INST_BOX_SIMD_(CV_64F, CV_64F)
+#undef CV_INST_BOX_SIMD_
 
 static CV_ALWAYS_INLINE void blockSumImpl(int staticD,
     const Mat& src, Mat& dst, Size ksize, Point anchor,
@@ -1667,10 +1688,17 @@ static CV_ALWAYS_INLINE void blockSumImpl(int staticD,
             sumType, dst.type()));
 }
 
+template <int StaticD>
+void blockSum(const Mat& src, Mat& dst, Size ksize, Point anchor,
+    const Size &wsz, const Point &ofs, bool normalize, int borderType) {
+    blockSumImpl(StaticD, src, dst, ksize, anchor, wsz, ofs, normalize, borderType);
+}
 void blockSum(const Mat& src, Mat& dst, Size ksize, Point anchor,
     const Size &wsz, const Point &ofs, bool normalize, int borderType) {
     blockSumImpl(-1, src, dst, ksize, anchor, wsz, ofs, normalize, borderType);
 }
+template void blockSum<CV_32F>(const Mat&, Mat&, Size, Point, const Size&, const Point&, bool, int);
+template void blockSum<CV_64F>(const Mat&, Mat&, Size, Point, const Size&, const Point&, bool, int);
 
 /****************************************************************************************\
                                     Squared Box Filter

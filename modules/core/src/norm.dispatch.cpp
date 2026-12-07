@@ -305,6 +305,29 @@ using NormDiffFuncGetter = NormDiffFunc (*)(int, int);
 using NormHamming1Fn = double (*)(const Mat&, const Mat&, int);
 using NormHamming2Fn = double (*)(const Mat&, const Mat&, const Mat&, int);
 
+template <int NormIdx, int StaticDepth, bool Unmasked>
+NormFunc getNormFunc(int normIdx, int depth)
+{
+    using Spec = StaticSpec<NormIdx, StaticDepth, Unmasked ? 1 : 0>;
+    CV_CPU_DISPATCH(getNormFunc<Spec>, (normIdx, depth), CV_CPU_DISPATCH_MODES_ALL);
+}
+template <int NormIdx, int StaticDepth, bool Unmasked>
+NormDiffFunc getNormDiffFunc(int normIdx, int depth)
+{
+    using Spec = StaticSpec<NormIdx, StaticDepth, Unmasked ? 1 : 0>;
+    CV_CPU_DISPATCH(getNormDiffFunc<Spec>, (normIdx, depth), CV_CPU_DISPATCH_MODES_ALL);
+}
+#define CV_INST_NORM_GET_D_(D, N) \
+  template NormFunc getNormFunc<N, D, false>(int, int); \
+  template NormFunc getNormFunc<N, D, true>(int, int); \
+  template NormDiffFunc getNormDiffFunc<N, D, false>(int, int); \
+  template NormDiffFunc getNormDiffFunc<N, D, true>(int, int);
+#define CV_INST_NORM_GET_N_(N) \
+  CV_INST_NORM_GET_D_(-1, N) CV_FOR_EACH_STATIC_DEPTH_(CV_INST_NORM_GET_D_, N)
+CV_INST_NORM_GET_N_(-1) CV_INST_NORM_GET_N_(0) CV_INST_NORM_GET_N_(1) CV_INST_NORM_GET_N_(2)
+#undef CV_INST_NORM_GET_N_
+#undef CV_INST_NORM_GET_D_
+
 double normHamming1Unmasked(const Mat& src, const Mat&, int normType)
 {
     int cellSize = normType == NORM_HAMMING ? 1 : 2;

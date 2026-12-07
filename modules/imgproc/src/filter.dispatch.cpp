@@ -342,6 +342,70 @@ static void dftCvtDynamic_(const Mat& src, OutputArray dst) {
     src.convertTo(dst, dst.type());
 }
 
+template <int StaticS, int StaticB>
+static Ptr<BaseRowFilter> dispatchLinearRow_(int srcType, int bufType, const Mat& km, int anchor, int symmetryType) {
+    using Spec = StaticSpec<StaticS, StaticB>;
+    CV_CPU_DISPATCH(getLinearRowFilter<Spec>, (srcType, bufType, km, anchor, symmetryType), CV_CPU_DISPATCH_MODES_ALL);
+}
+
+template <int StaticB, int StaticD>
+static Ptr<BaseColumnFilter> dispatchLinearCol_(int bufType, int dstType, const Mat& km, int anchor, int symmetryType, double delta, int bits) {
+    using Spec = StaticSpec<StaticB, StaticD>;
+    CV_CPU_DISPATCH(getLinearColumnFilter<Spec>, (bufType, dstType, km, anchor, symmetryType, delta, bits), CV_CPU_DISPATCH_MODES_ALL);
+}
+
+template <int StaticS, int StaticD>
+static Ptr<BaseRowFilter> getLinearRowStatic_(int srcType, int bufType, InputArray kernel, int anchor, int symmetryType) {
+    constexpr int kFloatBuf = (StaticS == CV_64F || StaticD == CV_64F) ? CV_64F : CV_32F;
+    Mat km = kernel.getMat();
+    if constexpr (StaticS == CV_8U && (StaticD == CV_8U || StaticD == CV_16S)) {
+        if (CV_MAT_DEPTH(bufType) == CV_32S)
+            return dispatchLinearRow_<CV_8U, CV_32S>(srcType, bufType, km, anchor, symmetryType);
+    }
+    return dispatchLinearRow_<StaticS, kFloatBuf>(srcType, bufType, km, anchor, symmetryType);
+}
+
+template <int StaticS, int StaticD>
+static Ptr<BaseColumnFilter> getLinearColStatic_(int bufType, int dstType, InputArray kernel, int anchor, int symmetryType, double delta, int bits) {
+    constexpr int kFloatBuf = (StaticS == CV_64F || StaticD == CV_64F) ? CV_64F : CV_32F;
+    Mat km = kernel.getMat();
+    if constexpr (StaticS == CV_8U && (StaticD == CV_8U || StaticD == CV_16S)) {
+        if (CV_MAT_DEPTH(bufType) == CV_32S)
+            return dispatchLinearCol_<CV_32S, StaticD>(bufType, dstType, km, anchor, symmetryType, delta, bits);
+    }
+    return dispatchLinearCol_<kFloatBuf, StaticD>(bufType, dstType, km, anchor, symmetryType, delta, bits);
+}
+
+template <int StaticS, int StaticD>
+static Ptr<BaseFilter> getLinearFilterStatic_(int srcType, int dstType, InputArray kernel, Point anchor, double delta, int bits) {
+    using Spec = StaticSpec<StaticS, StaticD>;
+    Mat km = kernel.getMat();
+    CV_CPU_DISPATCH(getLinearFilter<Spec>, (srcType, dstType, km, anchor, delta, bits), CV_CPU_DISPATCH_MODES_ALL);
+}
+
+template <int StaticS, int StaticD>
+static void dftAddStatic_(int, InputArray a, InputArray b, OutputArray c) {
+    constexpr int kCorr = (StaticS == CV_64F || StaticD == CV_64F) ? CV_64F : CV_32F;
+    add_unmasked<kCorr>(a, b, c, -1);
+}
+template <int StaticS, int StaticD>
+static void dftCvtStatic_(const Mat& src, OutputArray dst) {
+    constexpr int kCorr = (StaticS == CV_64F || StaticD == CV_64F) ? CV_64F : CV_32F;
+    convertToImpl(src, dst, dst.type(), 1.0, 0.0, &getConvertFunc<kCorr, StaticD>, nullptr);
+}
+
+template <int StaticS, int StaticD>
+static constexpr SepLinearOps kStaticSepOps = {
+    &getLinearRowStatic_<StaticS, StaticD>,
+    &getLinearColStatic_<StaticS, StaticD>,
+};
+template <int StaticS, int StaticD>
+static constexpr Filter2DOps kStaticFilter2DOps = {
+    &getLinearFilterStatic_<StaticS, StaticD>,
+    &dftAddStatic_<StaticS, StaticD>,
+    &dftCvtStatic_<StaticS, StaticD>,
+};
+
 static constexpr SepLinearOps kDynamicSepOps = {
     &getLinearRowFilter,
     &getLinearColumnFilter,
@@ -1629,6 +1693,17 @@ static void filter2DImpl(InputArray _src, OutputArray _dst, int ddepth,
                       anchor.x, anchor.y,
                       delta, borderType, src.isSubmatrix(), ops);
 }
+template <int StaticS, int StaticD>
+void filter2D(InputArray _src, OutputArray _dst, int ddepth, InputArray _kernel, Point anchor0, double delta, int borderType) {
+    filter2DImpl(_src, _dst, ddepth, _kernel, anchor0, delta, borderType, kStaticFilter2DOps<StaticS, StaticD>);
+}
+#define CV_INST_F2D_(S, D) template void filter2D<S, D>(InputArray, OutputArray, int, InputArray, Point, double, int);
+CV_INST_F2D_(CV_8U, CV_8U)   CV_INST_F2D_(CV_8U, CV_16U)  CV_INST_F2D_(CV_8U, CV_16S)
+CV_INST_F2D_(CV_8U, CV_32F)  CV_INST_F2D_(CV_8U, CV_64F)
+CV_INST_F2D_(CV_16U, CV_16U) CV_INST_F2D_(CV_16U, CV_32F) CV_INST_F2D_(CV_16U, CV_64F)
+CV_INST_F2D_(CV_16S, CV_16S) CV_INST_F2D_(CV_16S, CV_32F) CV_INST_F2D_(CV_16S, CV_64F)
+CV_INST_F2D_(CV_32F, CV_32F) CV_INST_F2D_(CV_64F, CV_64F)
+#undef CV_INST_F2D_
 } // namespace detail
 
 void filter2D(InputArray _src, OutputArray _dst, int ddepth,
@@ -1696,6 +1771,17 @@ static void sepFilter2DImpl(InputArray _src, OutputArray _dst, int ddepth,
                          contKernelY.data, kernelY.cols + kernelY.rows - 1,
                          anchor.x, anchor.y, delta, borderType & ~BORDER_ISOLATED, ops);
 }
+template <int StaticS, int StaticD>
+void sepFilter2D(InputArray _src, OutputArray _dst, int ddepth, InputArray _kernelX, InputArray _kernelY, Point anchor, double delta, int borderType) {
+    sepFilter2DImpl(_src, _dst, ddepth, _kernelX, _kernelY, anchor, delta, borderType, kStaticSepOps<StaticS, StaticD>);
+}
+#define CV_INST_SF2D_(S, D) template void sepFilter2D<S, D>(InputArray, OutputArray, int, InputArray, InputArray, Point, double, int);
+CV_INST_SF2D_(CV_8U, CV_8U)   CV_INST_SF2D_(CV_8U, CV_16U)  CV_INST_SF2D_(CV_8U, CV_16S)
+CV_INST_SF2D_(CV_8U, CV_32F)  CV_INST_SF2D_(CV_8U, CV_64F)
+CV_INST_SF2D_(CV_16U, CV_16U) CV_INST_SF2D_(CV_16U, CV_32F) CV_INST_SF2D_(CV_16U, CV_64F)
+CV_INST_SF2D_(CV_16S, CV_16S) CV_INST_SF2D_(CV_16S, CV_32F) CV_INST_SF2D_(CV_16S, CV_64F)
+CV_INST_SF2D_(CV_32F, CV_32F) CV_INST_SF2D_(CV_32F, CV_64F) CV_INST_SF2D_(CV_64F, CV_64F)
+#undef CV_INST_SF2D_
 } // namespace detail
 
 void sepFilter2D(InputArray _src, OutputArray _dst, int ddepth,

@@ -764,6 +764,18 @@ static void reduceNDImpl(InputArray _src, OutputArray _dst, const ReduceParams& 
     }
 }
 
+namespace detail {
+template <int StaticOp>
+void reduce(InputArray _src, OutputArray _dst, const ReduceParams& params) {
+    reduceNDImpl(_src, _dst, params, &dispatch<StaticOp>);
+}
+template void reduce<REDUCE_SUM>(InputArray, OutputArray, const ReduceParams&);
+template void reduce<REDUCE_AVG>(InputArray, OutputArray, const ReduceParams&);
+template void reduce<REDUCE_MAX>(InputArray, OutputArray, const ReduceParams&);
+template void reduce<REDUCE_MIN>(InputArray, OutputArray, const ReduceParams&);
+template void reduce<REDUCE_SUM2>(InputArray, OutputArray, const ReduceParams&);
+}  // namespace detail
+
 void reduce(InputArray _src, OutputArray _dst, const ReduceParams& params)
 {
     reduceNDImpl(_src, _dst, params, &dispatch<-1>);

@@ -938,6 +938,21 @@ static void reduceImpl(InputArray _src, OutputArray _dst, int dim, int op, int d
     if( op0 == REDUCE_AVG && ops.avgConvert )
         ops.avgConvert(temp, dst, dst.type(), 1./(dim == 0 ? src.rows : src.cols));
 }
+template <int StaticOp>
+void reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype) {
+    CV_UNUSED(op);
+    static constexpr ReduceOps kOps = {
+        &getReduceFuncStatic_<StaticOp>,
+        static_cast<void (*)(InputArray, OutputArray, const ReduceParams&)>(&reduce<StaticOp>),
+        (StaticOp == REDUCE_AVG) ? &reduceAvgConvert_ : nullptr,
+    };
+    reduceImpl(_src, _dst, dim, StaticOp, dtype, kOps);
+}
+template void reduce<REDUCE_SUM>(InputArray, OutputArray, int, int, int);
+template void reduce<REDUCE_AVG>(InputArray, OutputArray, int, int, int);
+template void reduce<REDUCE_MAX>(InputArray, OutputArray, int, int, int);
+template void reduce<REDUCE_MIN>(InputArray, OutputArray, int, int, int);
+template void reduce<REDUCE_SUM2>(InputArray, OutputArray, int, int, int);
 }  // namespace cv::detail
 
 void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)

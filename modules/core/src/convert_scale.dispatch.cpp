@@ -19,6 +19,31 @@ static BinaryFunc getCvtScaleAbsFunc(int depth)
         CV_CPU_DISPATCH_MODES_ALL);
 }
 
+namespace detail {
+template <int StaticD>
+ConvertBinaryFunc getCvtScaleAbsFunc(int depth)
+{
+    CV_INSTRUMENT_REGION();
+    CV_CPU_DISPATCH(getCvtScaleAbsFunc<StaticD>, (depth),
+        CV_CPU_DISPATCH_MODES_ALL);
+}
+#define CV_INST_CSA_GET_(D, _) template ConvertBinaryFunc getCvtScaleAbsFunc<D>(int);
+CV_FOR_EACH_STATIC_DEPTH_(CV_INST_CSA_GET_, 0)
+#undef CV_INST_CSA_GET_
+
+template <int StaticS, int StaticD>
+ConvertBinaryFunc getConvertScaleFunc(int sdepth, int ddepth)
+{
+    CV_INSTRUMENT_REGION();
+    using Spec = StaticSpec<StaticS, StaticD>;
+    CV_CPU_DISPATCH(getConvertScaleFunc<Spec>, (sdepth, ddepth),
+        CV_CPU_DISPATCH_MODES_ALL);
+}
+#define CV_INST_CVTS_DISP_(D, S) template ConvertBinaryFunc getConvertScaleFunc<S, D>(int, int);
+CV_FOR_EACH_STATIC_DEPTH_PAIR_(CV_INST_CVTS_DISP_)
+#undef CV_INST_CVTS_DISP_
+}  // namespace detail
+
 BinaryFunc getConvertScaleFunc(int sdepth, int ddepth)
 {
     CV_INSTRUMENT_REGION();

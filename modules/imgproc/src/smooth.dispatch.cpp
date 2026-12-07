@@ -736,6 +736,17 @@ static void GaussianBlurImpl(InputArray _src, OutputArray _dst, Size ksize,
 
     sepFn(src, dst, sdepth, kx, ky, Point(-1, -1), 0, borderType);
 }
+template <int StaticDepth>
+void GaussianBlur(InputArray _src, OutputArray _dst, Size ksize,
+                  double sigma1, double sigma2,
+                  int borderType, AlgorithmHint hint) {
+    GaussianBlurImpl(_src, _dst, ksize, sigma1, sigma2, borderType, hint, &sepFilter2D<StaticDepth, StaticDepth>);
+}
+template void GaussianBlur<CV_8U>(InputArray, OutputArray, Size, double, double, int, AlgorithmHint);
+template void GaussianBlur<CV_16U>(InputArray, OutputArray, Size, double, double, int, AlgorithmHint);
+template void GaussianBlur<CV_16S>(InputArray, OutputArray, Size, double, double, int, AlgorithmHint);
+template void GaussianBlur<CV_32F>(InputArray, OutputArray, Size, double, double, int, AlgorithmHint);
+template void GaussianBlur<CV_64F>(InputArray, OutputArray, Size, double, double, int, AlgorithmHint);
 } // namespace detail
 
 void GaussianBlur(InputArray _src, OutputArray _dst, Size ksize,

@@ -56,6 +56,12 @@ CV_CPU_OPTIMIZATION_NAMESPACE_BEGIN
 Ptr<BaseRowFilter> getMorphologyRowFilter(int op, int type, int ksize, int anchor);
 Ptr<BaseColumnFilter> getMorphologyColumnFilter(int op, int type, int ksize, int anchor);
 Ptr<BaseFilter> getMorphologyFilter(int op, int type, const Mat& kernel, Point anchor);
+template <typename Spec>
+Ptr<BaseRowFilter> getMorphologyRowFilter(int op, int type, int ksize, int anchor);
+template <typename Spec>
+Ptr<BaseColumnFilter> getMorphologyColumnFilter(int op, int type, int ksize, int anchor);
+template <typename Spec>
+Ptr<BaseFilter> getMorphologyFilter(int op, int type, const Mat& kernel, Point anchor);
 
 #ifndef CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY
 
@@ -826,6 +832,19 @@ static CV_ALWAYS_INLINE Ptr<BaseFilter> getMorphologyFilterImpl(int op, int type
     });
 }
 
+template <typename Spec>
+Ptr<BaseRowFilter> getMorphologyRowFilter(int, int, int ksize, int anchor) {
+    return getMorphologyRowFilterImpl(Spec::kS, Spec::kD, ksize, anchor);
+}
+template <typename Spec>
+Ptr<BaseColumnFilter> getMorphologyColumnFilter(int, int, int ksize, int anchor) {
+    return getMorphologyColumnFilterImpl(Spec::kS, Spec::kD, ksize, anchor);
+}
+template <typename Spec>
+Ptr<BaseFilter> getMorphologyFilter(int, int, const Mat& kernel, Point anchor) {
+    return getMorphologyFilterImpl(Spec::kS, Spec::kD, kernel, anchor);
+}
+
 Ptr<BaseRowFilter> getMorphologyRowFilter(int op, int type, int ksize, int anchor) {
     return getMorphologyRowFilterImpl(op, type, ksize, anchor);
 }
@@ -835,6 +854,19 @@ Ptr<BaseColumnFilter> getMorphologyColumnFilter(int op, int type, int ksize, int
 Ptr<BaseFilter> getMorphologyFilter(int op, int type, const Mat& kernel, Point anchor) {
     return getMorphologyFilterImpl(op, type, kernel, anchor);
 }
+
+#define CV_INST_MORPH_SIMD_(OP, D) \
+    template Ptr<BaseRowFilter> getMorphologyRowFilter<cv::detail::StaticSpec<OP, D>>(int, int, int, int); \
+    template Ptr<BaseColumnFilter> getMorphologyColumnFilter<cv::detail::StaticSpec<OP, D>>(int, int, int, int); \
+    template Ptr<BaseFilter> getMorphologyFilter<cv::detail::StaticSpec<OP, D>>(int, int, const Mat&, Point);
+#define CV_INST_MORPH_SIMD_OP_(OP) \
+    CV_INST_MORPH_SIMD_(OP, CV_8U) CV_INST_MORPH_SIMD_(OP, CV_16U) \
+    CV_INST_MORPH_SIMD_(OP, CV_16S) CV_INST_MORPH_SIMD_(OP, CV_32F) \
+    CV_INST_MORPH_SIMD_(OP, CV_64F)
+CV_INST_MORPH_SIMD_OP_(MORPH_ERODE)
+CV_INST_MORPH_SIMD_OP_(MORPH_DILATE)
+#undef CV_INST_MORPH_SIMD_OP_
+#undef CV_INST_MORPH_SIMD_
 
 #endif
 CV_CPU_OPTIMIZATION_NAMESPACE_END

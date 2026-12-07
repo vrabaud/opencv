@@ -5082,4 +5082,6 @@ constexpr CV_ALWAYS_INLINE CvtFamily cvtColorFamily(int code, int staticCn) {
 
 } // cv
 
+#include "opencv2/imgproc/static_pruning.hpp"
+
 #endif

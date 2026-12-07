@@ -4,6 +4,7 @@
 
 #include "precomp.hpp"
 #include "convert.hpp"
+#include "opencv2/core/private/static_pruning_inst.hpp"
 
 #if !defined(OPENCV_SUPRESS_WARNING_AVX2_WITHOUT_FP16C) && \
     (defined(__GNUC__) && defined(__AVX2__) && !defined(__F16C__))
@@ -26,6 +27,8 @@ CV_CPU_OPTIMIZATION_NAMESPACE_END
 
 CV_CPU_OPTIMIZATION_NAMESPACE_BEGIN
 
+BinaryFunc getConvertFunc(int sdepth, int ddepth);
+template <typename Spec>
 BinaryFunc getConvertFunc(int sdepth, int ddepth);
 
 CV_CPU_OPTIMIZATION_NAMESPACE_END
@@ -465,6 +468,20 @@ BinaryFunc getConvertFunc(int sdepth_, int ddepth_)
     CV_Assert(func != 0);
     return func;
 }
+
+template <typename Spec>
+BinaryFunc getConvertFunc(int sdepth_, int ddepth_)
+{
+    BinaryFunc func = cv::detail::lookupTable2D<BinaryFunc, CV_DEPTH_CURR_MAX, CV_DEPTH_CURR_MAX, CvtKernelOf, Spec::kD, Spec::kS>(
+        CV_MAT_DEPTH(ddepth_), CV_MAT_DEPTH(sdepth_));
+    CV_Assert(func != 0);
+    return func;
+}
+
+#define CV_INST_CVT_SIMD_(D, S) \
+  template BinaryFunc getConvertFunc<cv::detail::StaticSpec<S, D>>(int, int);
+CV_FOR_EACH_STATIC_DEPTH_PAIR_(CV_INST_CVT_SIMD_)
+#undef CV_INST_CVT_SIMD_
 
 CV_CPU_OPTIMIZATION_NAMESPACE_END
 #endif

@@ -338,6 +338,28 @@ static void blockSumDynamic_(const Mat& src, Mat& dst, Size ksize, Point anchor,
                     CV_CPU_DISPATCH_MODES_ALL);
 }
 
+template <int StaticS, int StaticD>
+static Ptr<FilterEngine> createBoxFilterStatic_(int srcType, int dstType, Size ksize,
+                                                Point anchor, bool normalize, int borderType) {
+    using Spec = StaticSpec<StaticS, StaticD>;
+    CV_CPU_DISPATCH(createBoxFilter<Spec>, (srcType, dstType, ksize, anchor, normalize, borderType),
+                    CV_CPU_DISPATCH_MODES_ALL);
+}
+
+template <int StaticD>
+static void blockSumStatic_(const Mat& src, Mat& dst, Size ksize, Point anchor,
+                            const Size& wsz, const Point& ofs, bool normalize, int borderType) {
+    CV_CPU_DISPATCH(blockSum<StaticD>, (src, dst, ksize, anchor, wsz, ofs, normalize, borderType),
+                    CV_CPU_DISPATCH_MODES_ALL);
+}
+
+template <int StaticS, int StaticD>
+static constexpr BoxFilterOps makeBoxFilterOps_() {
+    BoxFilterOps ops{&createBoxFilterStatic_<StaticS, StaticD>, nullptr};
+    if constexpr (StaticS >= CV_32F && StaticS == StaticD)
+        ops.blockSum = &blockSumStatic_<StaticD>;
+    return ops;
+}
 static constexpr BoxFilterOps kDynamicBoxOps = {
     &createBoxFilter,
     &blockSumDynamic_,
@@ -396,6 +418,20 @@ static void boxFilterImpl(InputArray _src, OutputArray _dst, int ddepth,
 
     f->apply( src, dst, wsz, ofs );
 }
+template <int StaticS, int StaticD>
+void boxFilter(InputArray _src, OutputArray _dst, int ddepth,
+               Size ksize, Point anchor, bool normalize, int borderType) {
+    static constexpr BoxFilterOps kOps = makeBoxFilterOps_<StaticS, StaticD>();
+    boxFilterImpl(_src, _dst, ddepth, ksize, anchor, normalize, borderType, kOps);
+}
+template void boxFilter<CV_8U, CV_8U>(InputArray, OutputArray, int, Size, Point, bool, int);
+template void boxFilter<CV_8U, CV_32F>(InputArray, OutputArray, int, Size, Point, bool, int);
+template void boxFilter<CV_8U, CV_64F>(InputArray, OutputArray, int, Size, Point, bool, int);
+template void boxFilter<CV_16U, CV_16U>(InputArray, OutputArray, int, Size, Point, bool, int);
+template void boxFilter<CV_16S, CV_16S>(InputArray, OutputArray, int, Size, Point, bool, int);
+template void boxFilter<CV_32S, CV_32S>(InputArray, OutputArray, int, Size, Point, bool, int);
+template void boxFilter<CV_32F, CV_32F>(InputArray, OutputArray, int, Size, Point, bool, int);
+template void boxFilter<CV_64F, CV_64F>(InputArray, OutputArray, int, Size, Point, bool, int);
 } // namespace detail
 
 void boxFilter(InputArray _src, OutputArray _dst, int ddepth,

@@ -954,6 +954,11 @@ including std::sort().
 
 @note Matrix Expressions and arithmetic see MatExpr
 */
+namespace detail {
+template<typename T> struct is_static_mat : std::false_type {};
+template<typename _Tp> struct is_static_mat<Mat_<_Tp>> : std::true_type {};
+}
+
 class CV_EXPORTS Mat
 {
 public:
@@ -1437,6 +1442,8 @@ public:
     @sa copyAt
      */
     void copyTo( OutputArray m ) const;
+    template<typename _M, typename = std::enable_if_t<std::is_same_v<_M, Mat&> || detail::is_static_mat<std::decay_t<_M>>::value>>
+    void copyTo( _M&& m ) const;
 
     /** @overload
     @param m Destination matrix. If it does not have a proper size or type before the operation, it is
@@ -1485,6 +1492,8 @@ public:
     @param beta optional delta added to the scaled values.
      */
     void convertTo( OutputArray m, int rtype, double alpha=1, double beta=0 ) const;
+    template<typename _M, typename = std::enable_if_t<std::is_same_v<std::decay_t<_M>, Mat> || detail::is_static_mat<std::decay_t<_M>>::value>>
+    void convertTo( _M&& m, int rtype, double alpha=1, double beta=0 ) const;
 
     /** @brief Provides a functional form of convertTo.
 
@@ -2692,6 +2701,9 @@ public:
     Mat_ col(int x) const;
     Mat_ diag(int d=0) const;
     CV_NODISCARD_STD Mat_ clone() const;
+    void copyTo( OutputArray m ) const;
+    void copyTo( OutputArray m, InputArray mask ) const { Mat::copyTo(m, mask); }
+    void convertTo( OutputArray m, int rtype, double alpha=1, double beta=0 ) const;
 
     //! overridden forms of Mat::elemSize() etc.
     size_t elemSize() const;
@@ -4280,5 +4292,6 @@ CV_EXPORTS MatExpr abs(const MatExpr& e);
 } // cv
 
 #include "opencv2/core/mat.inl.hpp"
+#include "opencv2/core/mat_static_pruning.hpp"
 
 #endif // OPENCV_CORE_MAT_HPP

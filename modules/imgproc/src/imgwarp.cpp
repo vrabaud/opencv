@@ -242,6 +242,18 @@ static bool runBicubicWarpDynamic_(const Mat& src, const Mat& M_, const Mat& map
                            borderType_, borderValue, relativeMap_);
 }
 
+template <int StaticSrcType>
+static ImgWarpFunc getBicubicWarpFuncStatic_() {
+    CV_CPU_DISPATCH(getBicubicWarpFunc_<StaticSrcType>, (StaticSrcType), CV_CPU_DISPATCH_MODES_ALL);
+}
+
+template <int StaticSrcType>
+static bool runBicubicWarpStatic_(const Mat& src, const Mat& M_, const Mat& mapx, const Mat& mapy, Mat& dst,
+                                  int borderType_, const Scalar& borderValue, bool relativeMap_) {
+    return genericWarpExec(src, M_, mapx, mapy, dst, getBicubicWarpFuncStatic_<StaticSrcType>(),
+                           borderType_, borderValue, relativeMap_);
+}
+
 /************** interpolation formulas and tables ***************/
 
 const int INTER_REMAP_COEF_BITS=15;
@@ -1697,6 +1709,41 @@ static const void* initDynTab_(int interp, bool fixpt) {
     if (interp == INTER_LINEAR) return initBilinearTab2D(fixpt);
     if (interp == INTER_LANCZOS4) return initLanczos4Tab2D(fixpt);
     return 0;
+}
+
+static constexpr bool isBicubicWarpDepth_(int d) {
+    return d == CV_8U || d == CV_16U || d == CV_16S || d == CV_32F || d == CV_64F;
+}
+template <const RemapFunc (&Tab)[2][CV_DEPTH_MAX], int StaticD>
+static RemapFunc getWarpInterpTab_(int, bool rel, int depth) {
+    return getWarpTab_<RemapFunc, Tab, StaticD>(rel, depth);
+}
+static const void* initLinearTab_(int, bool fixpt) { return initBilinearTab2D(fixpt); }
+static const void* initLanczos4Tab_(int, bool fixpt) { return initLanczos4Tab2D(fixpt); }
+
+template <int StaticSrcType, int StaticInterp>
+static constexpr WarpOps makeWarpOps_() {
+    constexpr int kD = (StaticSrcType >= 0) ? CV_MAT_DEPTH(StaticSrcType) : -1;
+    WarpOps ops{};
+    if constexpr ((StaticInterp < 0 || StaticInterp == INTER_CUBIC) && (StaticSrcType < 0 || isBicubicWarpDepth_(kD))) {
+        if constexpr (StaticSrcType >= 0) ops.runBicubic = &runBicubicWarpStatic_<StaticSrcType>;
+        else ops.runBicubic = &runBicubicWarpDynamic_;
+    }
+    if constexpr ((StaticInterp < 0 || StaticInterp == INTER_NEAREST) && (StaticSrcType < 0 || isFastNNWarpType_(StaticSrcType)))
+        ops.remapNNFast = &runRemapNNFast_<StaticSrcType>;
+    if constexpr (StaticInterp < 0 || StaticInterp == INTER_NEAREST)
+        ops.getNN = &getNNRemap_<kD>;
+    if constexpr (StaticInterp == INTER_LINEAR) {
+        ops.getInterp = &getWarpInterpTab_<linear_tab, kD>;
+        ops.initTab = &initLinearTab_;
+    } else if constexpr (StaticInterp == INTER_LANCZOS4) {
+        ops.getInterp = &getWarpInterpTab_<lanczos4_tab, kD>;
+        ops.initTab = &initLanczos4Tab_;
+    } else if constexpr (StaticInterp < 0) {
+        ops.getInterp = &getDynInterpRemap_<kD>;
+        ops.initTab = &initDynTab_;
+    }
+    return ops;
 }
 
 static constexpr WarpOps kDynamicWarpOps = {
@@ -3359,6 +3406,55 @@ static void warpPerspectiveImpl(InputArray _src, OutputArray _dst, InputArray _M
     hal::warpPerspective(src.type(), src.data, src.step, src.cols, src.rows, dst.data, dst.step, dst.cols, dst.rows,
                         matM.ptr<double>(), interpolation, borderType, borderValue.val, hint, ops, nnFast);
 }
+template <int StaticSrcType, int StaticInterp>
+void remap(InputArray _src, OutputArray _dst, InputArray _map1, InputArray _map2,
+           int interpolation, int borderType, const Scalar& borderValue, AlgorithmHint hint) {
+    static constexpr WarpOps kOps = makeWarpOps_<StaticSrcType, StaticInterp>();
+    remapImpl(_src, _dst, _map1, _map2, interpolation, borderType, borderValue, hint, kOps);
+}
+
+template <int StaticSrcType, int StaticInterp>
+void warpAffine(InputArray _src, OutputArray _dst, InputArray _M0, Size dsize,
+                int flags, int borderType, const Scalar& borderValue, AlgorithmHint hint) {
+    static constexpr WarpOps kOps = makeWarpOps_<StaticSrcType, StaticInterp>();
+    hal::WarpNNFastFn nn = nullptr;
+    if constexpr ((StaticInterp < 0 || StaticInterp == INTER_NEAREST) && (StaticSrcType < 0 || isFastNNWarpType_(StaticSrcType)))
+        nn = &hal::runWarpAffineNNFast_<StaticSrcType>;
+    warpAffineImpl(_src, _dst, _M0, dsize, flags, borderType, borderValue, hint, kOps, nn);
+}
+
+template <int StaticSrcType, int StaticInterp>
+void warpPerspective(InputArray _src, OutputArray _dst, InputArray _M0, Size dsize,
+                     int flags, int borderType, const Scalar& borderValue, AlgorithmHint hint) {
+    static constexpr WarpOps kOps = makeWarpOps_<StaticSrcType, StaticInterp>();
+    hal::WarpNNFastFn nn = nullptr;
+    if constexpr ((StaticInterp < 0 || StaticInterp == INTER_NEAREST) && (StaticSrcType < 0 || isFastNNWarpType_(StaticSrcType)))
+        nn = &hal::runWarpPerspectiveNNFast_<StaticSrcType>;
+    warpPerspectiveImpl(_src, _dst, _M0, dsize, flags, borderType, borderValue, hint, kOps, nn);
+}
+
+#define CV_INST_WARP_INTERP_(T, I) \
+  template void remap<T, I>(InputArray, OutputArray, InputArray, InputArray, int, int, const Scalar&, AlgorithmHint); \
+  template void warpAffine<T, I>(InputArray, OutputArray, InputArray, Size, int, int, const Scalar&, AlgorithmHint); \
+  template void warpPerspective<T, I>(InputArray, OutputArray, InputArray, Size, int, int, const Scalar&, AlgorithmHint);
+#define CV_INST_WARP_TYPE_(T) \
+  CV_INST_WARP_INTERP_(T, -1) CV_INST_WARP_INTERP_(T, INTER_NEAREST) \
+  CV_INST_WARP_INTERP_(T, INTER_CUBIC)
+#define CV_INST_WARP_DEPTH_(D) \
+  CV_INST_WARP_TYPE_(D) CV_INST_WARP_INTERP_(D, INTER_LINEAR) \
+  CV_INST_WARP_INTERP_(D, INTER_LANCZOS4)
+#define CV_INST_WARP_BICUBIC_D_(D) \
+  CV_INST_WARP_DEPTH_(D) CV_INST_WARP_TYPE_(CV_MAKETYPE(D, 2)) \
+  CV_INST_WARP_TYPE_(CV_MAKETYPE(D, 3)) CV_INST_WARP_TYPE_(CV_MAKETYPE(D, 4))
+CV_INST_WARP_BICUBIC_D_(CV_8U) CV_INST_WARP_BICUBIC_D_(CV_16U) CV_INST_WARP_BICUBIC_D_(CV_16S)
+CV_INST_WARP_BICUBIC_D_(CV_32F) CV_INST_WARP_BICUBIC_D_(CV_64F)
+CV_INST_WARP_DEPTH_(CV_8S) CV_INST_WARP_DEPTH_(CV_32S) CV_INST_WARP_DEPTH_(CV_16F)
+CV_INST_WARP_INTERP_(-1, INTER_NEAREST) CV_INST_WARP_INTERP_(-1, INTER_LINEAR)
+CV_INST_WARP_INTERP_(-1, INTER_CUBIC)   CV_INST_WARP_INTERP_(-1, INTER_LANCZOS4)
+#undef CV_INST_WARP_BICUBIC_D_
+#undef CV_INST_WARP_DEPTH_
+#undef CV_INST_WARP_TYPE_
+#undef CV_INST_WARP_INTERP_
 } // namespace cv::detail
 
 void cv::warpPerspective( InputArray _src, OutputArray _dst, InputArray _M0,

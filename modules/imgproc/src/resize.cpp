@@ -61,6 +61,7 @@
 
 #include <iostream>
 #include <array>
+#include "opencv2/core/private/static_pruning_inst.hpp"
 
 using namespace cv;
 
@@ -4181,7 +4182,8 @@ struct KernelCache
     std::vector<Ptr<ResizeKernel> > kernels;
 
     // The returned kernel lives as long as the cache.
-    const ResizeKernel* get(const ResizeParams& params, int type, Size ssize, size_t srcStep, Size dsize)
+    const ResizeKernel* get(const ResizeParams& params, int type, Size ssize, size_t srcStep, Size dsize,
+                            const ResizeOps& ops = kDynamicResizeOps)
     {
         Key key; key.ssize = ssize; key.dsize = dsize; key.srcStep = srcStep; key.type = type;
         for (size_t i = 0; i < keys.size(); i++)
@@ -4189,7 +4191,7 @@ struct KernelCache
                 return kernels[i].get();
 
         KernelSlot slot;
-        createResizeKernel(slot, type, ssize, srcStep, dsize, params);
+        createResizeKernel(slot, type, ssize, srcStep, dsize, params, ops);
         keys.push_back(key);
         kernels.push_back(slot.heap);
         return slot.heap.get();
@@ -4229,9 +4231,9 @@ struct BatchBuilder
 
     // Same, resolving the geometry to a cached kernel first.
     void add(const ResizeParams& params, int type, const uchar* srcData, size_t srcStep, Size ssize,
-             uchar* dstData, size_t dstStep, Size dsize)
+             uchar* dstData, size_t dstStep, Size dsize, const ResizeOps& ops = kDynamicResizeOps)
     {
-        add(cache.get(params, type, ssize, srcStep, dsize), srcData, srcStep, dstData, dstStep, dsize);
+        add(cache.get(params, type, ssize, srcStep, dsize, ops), srcData, srcStep, dstData, dstStep, dsize);
     }
 
     void run() const { runResize(items.data(), count, totalRows, totalWork); }
@@ -4273,7 +4275,8 @@ size_t planeOffset(const Mat& m, int p)
 }
 
 // N-D tensor batch: the leading dimensions are batch axes, the last two are height and width.
-void resizeTensorBatch(Mat src, const ResizeParams& params, OutputArray _dst)
+void resizeTensorBatch(Mat src, const ResizeParams& params, OutputArray _dst,
+                       const ResizeOps& ops = kDynamicResizeOps)
 {
     const int D = src.dims;
     const Size ssize(src.size[D - 1], src.size[D - 2]);
@@ -4301,7 +4304,7 @@ void resizeTensorBatch(Mat src, const ResizeParams& params, OutputArray _dst)
     BatchBuilder batch(numPlanes);
     for (int p = 0; p < numPlanes; p++)
         batch.add(params, src.type(), src.data + planeOffset(src, p), srcStep, ssize,
-                  dst.data + planeOffset(dst, p), dstStep, dsize);
+                  dst.data + planeOffset(dst, p), dstStep, dsize, ops);
     batch.run();
 }
 
@@ -4416,8 +4419,32 @@ static void resizeImpl(InputArray _src, OutputArray _dst, Size dsize,
     CV_INSTRUMENT_REGION();
     ResizeParams params(dsize, inv_scale_x, inv_scale_y, interpolation);
     checkResizeParams(params);
+    if (_src.dims() > 2)
+    {
+        resizeTensorBatch(_src.getMat(), params, _dst, ops);
+        return;
+    }
     resizeImage(_src, _dst, params, ops);
 }
+template <int StaticDepth, int StaticInterp>
+void resize(InputArray _src, OutputArray _dst, Size dsize,
+            double inv_scale_x, double inv_scale_y, int interpolation) {
+    static constexpr ResizeOps kOps = makeResizeOps_<StaticDepth, StaticInterp>();
+    resizeImpl(_src, _dst, dsize, inv_scale_x, inv_scale_y, interpolation, kOps);
+}
+
+#define CV_INST_RESIZE_INTERP_(D, I) template void resize<D, I>(InputArray, OutputArray, Size, double, double, int);
+#define CV_INST_RESIZE_DEPTH_(D, _) \
+  CV_INST_RESIZE_INTERP_(D, -1) CV_INST_RESIZE_INTERP_(D, INTER_LINEAR) \
+  CV_INST_RESIZE_INTERP_(D, INTER_CUBIC) CV_INST_RESIZE_INTERP_(D, INTER_AREA) \
+  CV_INST_RESIZE_INTERP_(D, INTER_LANCZOS4) CV_INST_RESIZE_INTERP_(D, INTER_LINEAR_EXACT)
+CV_FOR_EACH_STATIC_DEPTH_(CV_INST_RESIZE_DEPTH_, 0)
+CV_INST_RESIZE_INTERP_(-1, INTER_NEAREST) CV_INST_RESIZE_INTERP_(-1, INTER_LINEAR)
+CV_INST_RESIZE_INTERP_(-1, INTER_CUBIC)   CV_INST_RESIZE_INTERP_(-1, INTER_AREA)
+CV_INST_RESIZE_INTERP_(-1, INTER_LANCZOS4) CV_INST_RESIZE_INTERP_(-1, INTER_LINEAR_EXACT)
+CV_INST_RESIZE_INTERP_(-1, INTER_NEAREST_EXACT)
+#undef CV_INST_RESIZE_DEPTH_
+#undef CV_INST_RESIZE_INTERP_
 } // namespace detail
 
 namespace hal {

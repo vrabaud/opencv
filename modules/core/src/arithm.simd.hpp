@@ -22,6 +22,7 @@
 #include "opencv2/core/hal/intrin.hpp"
 #include "convert.hpp"          // typed load/store-as helpers (cv::), and getConvert*Func
 #include "arithm_expr.hpp"      // the kernel contract: TOp / TKernel / KernelFunc
+#include "opencv2/core/private/static_pruning_inst.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -320,6 +321,19 @@ TKernel getCastScaleFunc_(int sdepth, int ddepth);
 TKernel getAndFunc_(int esz);
 TKernel getOrFunc_(int esz);
 TKernel getXorFunc_(int esz);
+template <int D> TKernel getAddFunc_();
+template <int D> TKernel getSubFunc_();
+template <int D> TKernel getMulFunc_();
+template <int D> TKernel getDivFunc_();
+template <int D> TKernel getMinFunc_();
+template <int D> TKernel getMaxFunc_();
+template <int D> TKernel getAbsdiffFunc_();
+template <int D> TKernel getAddWeightedFunc_();
+template <int D> TKernel getCmpFunc_(TOp op);
+template <int E> TKernel getAndFunc_();
+template <int E> TKernel getOrFunc_();
+template <int E> TKernel getXorFunc_();
+template <int E> TKernel getNotFunc_();
 
 #ifndef CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY
 
@@ -1919,6 +1933,36 @@ TKernel getCastFunc_(int sdepth, int ddepth, bool scaled)
 {
     return scaled ? getCastScaleFunc_(sdepth, ddepth) : getCastNoScaleFunc_(sdepth, ddepth);
 }
+
+template <int D> TKernel getAddFunc_()         { return getAddSubFunc<EwAdd>(D, D); }
+template <int D> TKernel getSubFunc_()         { return getAddSubFunc<EwSub>(D, D); }
+template <int D> TKernel getMulFunc_()         { return getMulFuncImpl_(D, D); }
+template <int D> TKernel getDivFunc_()         { return getDivFuncImpl_(D, D, D < CV_32F); }
+template <int D> TKernel getMinFunc_()         { return getMinMaxFunc<EwMin>(D); }
+template <int D> TKernel getMaxFunc_()         { return getMinMaxFunc<EwMax>(D); }
+template <int D> TKernel getAbsdiffFunc_()     { return getAbsdiffFuncImpl_(D, D); }
+template <int D> TKernel getAddWeightedFunc_() { return getAddWeightedFuncImpl_(D, D); }
+template <int D> TKernel getCmpFunc_(TOp op)   { return getCmpFuncImpl_(op, D); }
+#define CV_INST_EW_SIMD_D_(D, _) \
+  template TKernel getAddFunc_<D>(); template TKernel getSubFunc_<D>(); \
+  template TKernel getMulFunc_<D>(); template TKernel getDivFunc_<D>(); \
+  template TKernel getMinFunc_<D>(); template TKernel getMaxFunc_<D>(); \
+  template TKernel getAbsdiffFunc_<D>(); template TKernel getAddWeightedFunc_<D>(); \
+  template TKernel getCmpFunc_<D>(TOp);
+CV_FOR_EACH_STATIC_DEPTH_(CV_INST_EW_SIMD_D_, 0)
+#undef CV_INST_EW_SIMD_D_
+
+template <int E> TKernel getAndFunc_() { return {bitwiseByEsz<EwAnd>(E), nullptr, 0}; }
+template <int E> TKernel getOrFunc_()  { return {bitwiseByEsz<EwOr >(E), nullptr, 0}; }
+template <int E> TKernel getXorFunc_() { return {bitwiseByEsz<EwXor>(E), nullptr, 0}; }
+template <int E> TKernel getNotFunc_() {
+  return getNotFuncImpl_(E == 1 ? CV_8U : E == 2 ? CV_16U : E == 4 ? CV_32S : CV_64F);
+}
+#define CV_INST_EW_SIMD_E_(E) \
+  template TKernel getAndFunc_<E>(); template TKernel getOrFunc_<E>(); \
+  template TKernel getXorFunc_<E>(); template TKernel getNotFunc_<E>();
+CV_INST_EW_SIMD_E_(1) CV_INST_EW_SIMD_E_(2) CV_INST_EW_SIMD_E_(4) CV_INST_EW_SIMD_E_(8)
+#undef CV_INST_EW_SIMD_E_
 
 // Non-template wrappers around the templated kernel selectors (ADD/SUB share getAddSubFunc, MIN/MAX
 // share getMinMaxFunc). min/max are T x T -> T, so R is ignored (the dispatcher validates R == T).

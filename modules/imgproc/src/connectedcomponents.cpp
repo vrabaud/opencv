@@ -5800,3 +5800,46 @@ int cv::connectedComponentsWithStats(InputArray img_, OutputArray _labels, Outpu
         return 0;
     }
 }
+
+namespace cv::detail {
+template <CclVariant StaticVar, typename StatsOp>
+static int runConnectedComponentsStatic_(
+    InputArray img_, OutputArray _labels, int connectivity, int ltype, int ccltype, StatsOp& sop) {
+    const cv::Mat img = img_.getMat();
+    CV_Assert(!img.empty());
+    _labels.create(img.size(), CV_MAT_DEPTH(ltype));
+    cv::Mat labels = _labels.getMat();
+    if (ltype != CV_16U && ltype != CV_32S)
+        CV_Error(cv::Error::StsUnsupportedFormat, "the type of labels must be 16u or 32s");
+    switch (StaticVar) {
+    case CclVariant::Bolelli8_32S: return connectedComponents_sub1(img, labels, 8, CCL_BOLELLI, sop, CV_32S);
+    case CclVariant::Bolelli4_32S: return connectedComponents_sub1(img, labels, 4, CCL_BOLELLI, sop, CV_32S);
+    case CclVariant::Bolelli8_16U: return connectedComponents_sub1(img, labels, 8, CCL_BOLELLI, sop, CV_16U);
+    case CclVariant::Bolelli4_16U: return connectedComponents_sub1(img, labels, 4, CCL_BOLELLI, sop, CV_16U);
+    case CclVariant::Grana8_32S:   return connectedComponents_sub1(img, labels, 8, CCL_GRANA,   sop, CV_32S);
+    case CclVariant::Wu_32S:       return connectedComponents_sub1(img, labels, connectivity, CCL_WU, sop, CV_32S);
+    default:                       return connectedComponents_sub1(img, labels, connectivity, ccltype, sop);
+    }
+}
+
+template <CclVariant StaticVar>
+int connectedComponents(InputArray img_, OutputArray _labels, int connectivity, int ltype, int ccltype) {
+    connectedcomponents::NoOp sop;
+    return runConnectedComponentsStatic_<StaticVar>(img_, _labels, connectivity, ltype, ccltype, sop);
+}
+
+template <CclVariant StaticVar>
+int connectedComponentsWithStats(InputArray img_, OutputArray _labels, OutputArray statsv,
+                                 OutputArray centroids, int connectivity, int ltype, int ccltype) {
+    connectedcomponents::CCStatsOp sop(statsv, centroids);
+    return runConnectedComponentsStatic_<StaticVar>(img_, _labels, connectivity, ltype, ccltype, sop);
+}
+
+#define CV_INST_CCL_(V) \
+  template CV_EXPORTS_TEMPLATE int connectedComponents<CclVariant::V>(InputArray, OutputArray, int, int, int); \
+  template CV_EXPORTS_TEMPLATE int connectedComponentsWithStats<CclVariant::V>(InputArray, OutputArray, OutputArray, OutputArray, int, int, int);
+CV_INST_CCL_(Bolelli8_32S) CV_INST_CCL_(Bolelli4_32S)
+CV_INST_CCL_(Bolelli8_16U) CV_INST_CCL_(Bolelli4_16U)
+CV_INST_CCL_(Grana8_32S)   CV_INST_CCL_(Wu_32S)
+#undef CV_INST_CCL_
+} // namespace cv::detail

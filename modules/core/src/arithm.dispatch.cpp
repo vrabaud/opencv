@@ -37,6 +37,33 @@ static TKernel getCastScaleFunc(int sd, int dd)
 TKernel getAndFunc(int esz)                 { CV_CPU_DISPATCH(getAndFunc_,     (esz),           CV_CPU_DISPATCH_MODES_ALL); }
 TKernel getOrFunc(int esz)                  { CV_CPU_DISPATCH(getOrFunc_,      (esz),           CV_CPU_DISPATCH_MODES_ALL); }
 TKernel getXorFunc(int esz)                 { CV_CPU_DISPATCH(getXorFunc_,     (esz),           CV_CPU_DISPATCH_MODES_ALL); }
+template <int D> TKernel getAddFunc()         { CV_CPU_DISPATCH(getAddFunc_<D>,         (),   CV_CPU_DISPATCH_MODES_ALL); }
+template <int D> TKernel getSubFunc()         { CV_CPU_DISPATCH(getSubFunc_<D>,         (),   CV_CPU_DISPATCH_MODES_ALL); }
+template <int D> TKernel getMulFunc()         { CV_CPU_DISPATCH(getMulFunc_<D>,         (),   CV_CPU_DISPATCH_MODES_ALL); }
+template <int D> TKernel getDivFunc()         { CV_CPU_DISPATCH(getDivFunc_<D>,         (),   CV_CPU_DISPATCH_MODES_ALL); }
+template <int D> TKernel getMinFunc()         { CV_CPU_DISPATCH(getMinFunc_<D>,         (),   CV_CPU_DISPATCH_MODES_ALL); }
+template <int D> TKernel getMaxFunc()         { CV_CPU_DISPATCH(getMaxFunc_<D>,         (),   CV_CPU_DISPATCH_MODES_ALL); }
+template <int D> TKernel getAbsdiffFunc()     { CV_CPU_DISPATCH(getAbsdiffFunc_<D>,     (),   CV_CPU_DISPATCH_MODES_ALL); }
+template <int D> TKernel getAddWeightedFunc() { CV_CPU_DISPATCH(getAddWeightedFunc_<D>, (),   CV_CPU_DISPATCH_MODES_ALL); }
+template <int D> TKernel getCmpFunc(TOp op)   { CV_CPU_DISPATCH(getCmpFunc_<D>,         (op), CV_CPU_DISPATCH_MODES_ALL); }
+#define CV_INST_EW_DISP_D_(D, _) \
+  template TKernel getAddFunc<D>(); template TKernel getSubFunc<D>(); \
+  template TKernel getMulFunc<D>(); template TKernel getDivFunc<D>(); \
+  template TKernel getMinFunc<D>(); template TKernel getMaxFunc<D>(); \
+  template TKernel getAbsdiffFunc<D>(); template TKernel getAddWeightedFunc<D>(); \
+  template TKernel getCmpFunc<D>(TOp);
+CV_FOR_EACH_STATIC_DEPTH_(CV_INST_EW_DISP_D_, 0)
+#undef CV_INST_EW_DISP_D_
+
+template <int E> TKernel getAndFunc() { CV_CPU_DISPATCH(getAndFunc_<E>, (), CV_CPU_DISPATCH_MODES_ALL); }
+template <int E> TKernel getOrFunc()  { CV_CPU_DISPATCH(getOrFunc_<E>,  (), CV_CPU_DISPATCH_MODES_ALL); }
+template <int E> TKernel getXorFunc() { CV_CPU_DISPATCH(getXorFunc_<E>, (), CV_CPU_DISPATCH_MODES_ALL); }
+template <int E> TKernel getNotFunc() { CV_CPU_DISPATCH(getNotFunc_<E>, (), CV_CPU_DISPATCH_MODES_ALL); }
+#define CV_INST_EW_DISP_E_(E) \
+  template TKernel getAndFunc<E>(); template TKernel getOrFunc<E>(); \
+  template TKernel getXorFunc<E>(); template TKernel getNotFunc<E>();
+CV_INST_EW_DISP_E_(1) CV_INST_EW_DISP_E_(2) CV_INST_EW_DISP_E_(4) CV_INST_EW_DISP_E_(8)
+#undef CV_INST_EW_DISP_E_
 
 // ---- tier 3: op-level dispatcher used by the compiler --------------------------------------------
 TKernel getElemwiseFunc(TOp op, int depth0, int depth1, int depth2, int rdepth)

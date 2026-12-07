@@ -3541,6 +3541,9 @@ struct ParamType<_Tp, typename std::enable_if< std::is_enum<_Tp>::value >::type>
 
 } //namespace cv
 
+// clang-format off
+#include "opencv2/core/static_pruning.hpp"
+// clang-format on
 #include "opencv2/core/operations.hpp"
 #include "opencv2/core/cvstd.inl.hpp"
 #include "opencv2/core/utility.hpp"

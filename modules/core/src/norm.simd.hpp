@@ -7,6 +7,7 @@
 // Third party copyrights are property of their respective owners.
 
 #include "precomp.hpp"
+#include "opencv2/core/private/static_pruning_inst.hpp"
 
 namespace cv {
 
@@ -16,6 +17,10 @@ using NormDiffFunc = int (*)(const uchar*, const uchar*, const uchar*, uchar*, i
 CV_CPU_OPTIMIZATION_NAMESPACE_BEGIN
 
 NormFunc getNormFunc(int normType, int depth);
+NormDiffFunc getNormDiffFunc(int normType, int depth);
+template <typename Spec>
+NormFunc getNormFunc(int normType, int depth);
+template <typename Spec>
 NormDiffFunc getNormDiffFunc(int normType, int depth);
 
 #ifndef CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY
@@ -2880,6 +2885,95 @@ NormDiffFunc getNormDiffFunc(int normType, int depth)
 {
     return cv::detail::lookupTable2D<NormDiffFunc, 3, CV_DEPTH_CURR_MAX, NormDiffKernelOf>(normType, depth);
 }
+
+template <int NormIdx, int D>
+static int normKernelWrapUnmasked(const uchar* src1, const uchar* src2, uchar* res, int len, int cn)
+{
+    if constexpr (D == CV_Bool) {
+        return normKernelWrap<NormIdx, D>(src1, src2, res, len, cn);
+    } else {
+        CV_UNUSED(src2);
+        using Traits = NormDepthTraits<D>;
+        using T = traits::DepthToType_t<D>;
+        CV_INSTRUMENT_REGION();
+        switch (NormIdx) {
+        case 0: {
+            using ST = typename Traits::inf_type;
+            *(ST*)res = std::max(*(ST*)res, NormInf_SIMD<T, ST>{}((const T*)src1, len*cn));
+            return 0;
+        }
+        case 1: {
+            using ST = typename Traits::l1_type;
+            *(ST*)res += NormL1_SIMD<T, ST>{}((const T*)src1, len*cn);
+            return 0;
+        }
+        default: {
+            using ST = typename Traits::l2_type;
+            *(ST*)res += NormL2_SIMD<T, ST>{}((const T*)src1, len*cn);
+            return 0;
+        }
+        }
+    }
+}
+
+template <int NormIdx, int D>
+static int normDiffKernelWrapUnmasked(const uchar* src1, const uchar* src2, const uchar* src3, uchar* res, int len, int cn)
+{
+    if constexpr (D == CV_Bool) {
+        return normDiffKernelWrap<NormIdx, D>(src1, src2, src3, res, len, cn);
+    } else {
+        CV_UNUSED(src3);
+        using Traits = NormDepthTraits<D>;
+        using T = traits::DepthToType_t<D>;
+        switch (NormIdx) {
+        case 0: {
+            using ST = typename Traits::inf_type;
+            *(ST*)res = std::max(*(ST*)res, NormDiffInf_SIMD<T, ST>{}((const T*)src1, (const T*)src2, len*cn));
+            return 0;
+        }
+        case 1: {
+            using ST = typename Traits::l1_type;
+            *(ST*)res += NormDiffL1_SIMD<T, ST>{}((const T*)src1, (const T*)src2, len*cn);
+            return 0;
+        }
+        default: {
+            using ST = typename Traits::l2_type;
+            *(ST*)res += NormDiffL2_SIMD<T, ST>{}((const T*)src1, (const T*)src2, len*cn);
+            return 0;
+        }
+        }
+    }
+}
+
+template <bool Unm>
+struct NormKernelSet {
+    template <int N, int D> struct Single { static constexpr NormFunc value = Unm ? &normKernelWrapUnmasked<N, D> : &normKernelWrap<N, D>; };
+    template <int N, int D> struct Diff   { static constexpr NormDiffFunc value = Unm ? &normDiffKernelWrapUnmasked<N, D> : &normDiffKernelWrap<N, D>; };
+};
+
+template <typename Spec>
+NormFunc getNormFunc(int normType, int depth)
+{
+    CV_INSTRUMENT_REGION();
+    return cv::detail::lookupTable2D<NormFunc, 3, CV_DEPTH_CURR_MAX, NormKernelSet<Spec::k2 != 0>::template Single, Spec::k0, Spec::k1>(normType, depth);
+}
+
+template <typename Spec>
+NormDiffFunc getNormDiffFunc(int normType, int depth)
+{
+    return cv::detail::lookupTable2D<NormDiffFunc, 3, CV_DEPTH_CURR_MAX, NormKernelSet<Spec::k2 != 0>::template Diff, Spec::k0, Spec::k1>(normType, depth);
+}
+
+#define CV_INST_NORM_SIMD_D_(D, N) \
+  template NormFunc getNormFunc<cv::detail::StaticSpec<N, D, 0>>(int, int); \
+  template NormFunc getNormFunc<cv::detail::StaticSpec<N, D, 1>>(int, int); \
+  template NormDiffFunc getNormDiffFunc<cv::detail::StaticSpec<N, D, 0>>(int, int); \
+  template NormDiffFunc getNormDiffFunc<cv::detail::StaticSpec<N, D, 1>>(int, int);
+#define CV_INST_NORM_SIMD_N_(N) \
+  CV_INST_NORM_SIMD_D_(-1, N) CV_FOR_EACH_STATIC_DEPTH_(CV_INST_NORM_SIMD_D_, N)
+CV_INST_NORM_SIMD_N_(-1) CV_INST_NORM_SIMD_N_(0) CV_INST_NORM_SIMD_N_(1) CV_INST_NORM_SIMD_N_(2)
+#undef CV_INST_NORM_SIMD_N_
+#undef CV_INST_NORM_SIMD_D_
 
 #endif // CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY
 

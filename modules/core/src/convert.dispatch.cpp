@@ -45,6 +45,20 @@ void addRNGBias64f(double* arr, const double* scaleBiasPairs, int len, int cn)
 } // namespace
 
 
+namespace detail {
+template <int StaticS, int StaticD>
+ConvertBinaryFunc getConvertFunc(int sdepth, int ddepth)
+{
+    CV_INSTRUMENT_REGION();
+    using Spec = StaticSpec<StaticS, StaticD>;
+    CV_CPU_DISPATCH(getConvertFunc<Spec>, (sdepth, ddepth),
+        CV_CPU_DISPATCH_MODES_ALL);
+}
+#define CV_INST_CVT_DISP_(D, S) template ConvertBinaryFunc getConvertFunc<S, D>(int, int);
+CV_FOR_EACH_STATIC_DEPTH_PAIR_(CV_INST_CVT_DISP_)
+#undef CV_INST_CVT_DISP_
+}  // namespace detail
+
 BinaryFunc getConvertFunc(int sdepth, int ddepth)
 {
     CV_INSTRUMENT_REGION();
