@@ -65,12 +65,93 @@ enum { OCL_OP_ADD=0, OCL_OP_SUB=1, OCL_OP_RSUB=2, OCL_OP_ABSDIFF=3, OCL_OP_MUL=4
 
 // The unified entry point for every element-wise binary op (empty + UMat/OpenCL + CPU engine). Defined
 // lower down (near cv::add); forward-declared here so cv::min/cv::max (above it) can use it too.
-static void arithm_op(ew::TOp op, InputArray src1, InputArray src2, OutputArray dst,
-                      InputArray mask, int dtype, int oclop, bool muldiv, const Scalar& params = Scalar(1));
+using SelectFn = ew::TKernel (*)(int, int);
+
+static void arithm_op(ew::TOp op, ew::TExpr::KernelResolver resolver,
+                      InputArray src1, InputArray src2, OutputArray dst,
+                      InputArray mask, int dtype, int oclop, bool muldiv,
+                      const Scalar& params = Scalar(1),
+                      SelectFn selectFn = nullptr);
 
 // The unary counterpart (bitwise NOT, unary math later). Forward-declared for the same reason.
-static void unary_op(ew::TOp op, InputArray src, OutputArray dst, InputArray mask,
-                     int dtype, const Scalar& params = Scalar());
+static void unary_op(ew::TOp op, ew::TExpr::KernelResolver resolver,
+                     InputArray src, OutputArray dst, InputArray mask,
+                     int dtype, const Scalar& params = Scalar(),
+                     SelectFn selectFn = nullptr);
+
+// Per-op kernel resolvers so each public cv:: entry point only links its own op's kernels (plus
+// OP_CAST for type conversions) instead of the monolithic getElemwiseFunc router.
+static ew::TKernel resolveAnd(ew::TOp op, int d0, int d1, int, int rd)
+{
+    if (op == ew::OP_CAST) return ew::getCastNoScaleFunc(d0, rd);
+    return (op == ew::OP_AND && d0 == d1 && rd == d0) ? ew::getAndFunc(CV_ELEM_SIZE1(d0)) : ew::TKernel{};
+}
+static ew::TKernel resolveOr(ew::TOp op, int d0, int d1, int, int rd)
+{
+    if (op == ew::OP_CAST) return ew::getCastNoScaleFunc(d0, rd);
+    return (op == ew::OP_OR && d0 == d1 && rd == d0) ? ew::getOrFunc(CV_ELEM_SIZE1(d0)) : ew::TKernel{};
+}
+static ew::TKernel resolveXor(ew::TOp op, int d0, int d1, int, int rd)
+{
+    if (op == ew::OP_CAST) return ew::getCastNoScaleFunc(d0, rd);
+    return (op == ew::OP_XOR && d0 == d1 && rd == d0) ? ew::getXorFunc(CV_ELEM_SIZE1(d0)) : ew::TKernel{};
+}
+static ew::TKernel resolveNot(ew::TOp op, int d0, int, int, int rd)
+{
+    if (op == ew::OP_CAST) return ew::getCastNoScaleFunc(d0, rd);
+    return (op == ew::OP_NOT && rd == d0) ? ew::getNotFunc(d0) : ew::TKernel{};
+}
+static ew::TKernel resolveMax(ew::TOp op, int d0, int d1, int, int rd)
+{
+    if (op == ew::OP_CAST) return ew::getCastNoScaleFunc(d0, rd);
+    return (op == ew::OP_MAX && d0 == d1 && rd == d0) ? ew::getMaxFunc(d0, rd) : ew::TKernel{};
+}
+static ew::TKernel resolveMin(ew::TOp op, int d0, int d1, int, int rd)
+{
+    if (op == ew::OP_CAST) return ew::getCastNoScaleFunc(d0, rd);
+    return (op == ew::OP_MIN && d0 == d1 && rd == d0) ? ew::getMinFunc(d0, rd) : ew::TKernel{};
+}
+static ew::TKernel resolveAdd(ew::TOp op, int d0, int d1, int, int rd)
+{
+    if (op == ew::OP_CAST) return ew::getCastNoScaleFunc(d0, rd);
+    return (op == ew::OP_ADD && d0 == d1) ? ew::getAddFunc(d0, rd) : ew::TKernel{};
+}
+static ew::TKernel resolveSub(ew::TOp op, int d0, int d1, int, int rd)
+{
+    if (op == ew::OP_CAST) return ew::getCastNoScaleFunc(d0, rd);
+    return (op == ew::OP_SUB && d0 == d1) ? ew::getSubFunc(d0, rd) : ew::TKernel{};
+}
+static ew::TKernel resolveAbsdiff(ew::TOp op, int d0, int d1, int, int rd)
+{
+    if (op == ew::OP_CAST) return ew::getCastNoScaleFunc(d0, rd);
+    return (op == ew::OP_ABSDIFF && d0 == d1) ? ew::getAbsdiffFunc(d0, rd) : ew::TKernel{};
+}
+static ew::TKernel resolveMul(ew::TOp op, int d0, int d1, int, int rd)
+{
+    if (op == ew::OP_CAST) return ew::getCastNoScaleFunc(d0, rd);
+    return (op == ew::OP_MUL && d0 == d1) ? ew::getMulFunc(d0, rd) : ew::TKernel{};
+}
+static ew::TKernel resolveDiv(ew::TOp op, int d0, int d1, int d2, int rd)
+{
+    if (op == ew::OP_CAST) return ew::getCastNoScaleFunc(d0, rd);
+    if (op == ew::OP_DIV && d0 == d1)
+    {
+        const bool isflt = d0 == CV_16F || d0 == CV_16BF || d0 == CV_32F || d0 == CV_64F;
+        return ew::getDivFunc(d0, rd, (d2 >= 0) ? (d2 != 0) : !isflt);
+    }
+    return {};
+}
+static ew::TKernel resolveAddW(ew::TOp op, int d0, int d1, int, int rd)
+{
+    if (op == ew::OP_CAST) return ew::getCastNoScaleFunc(d0, rd);
+    return (op == ew::OP_ADDW && d0 == d1) ? ew::getAddWeightedFunc(d0, rd) : ew::TKernel{};
+}
+static ew::TKernel resolveCmp(ew::TOp op, int d0, int d1, int, int rd)
+{
+    if (op == ew::OP_CAST) return ew::getCastNoScaleFunc(d0, rd);
+    return (ew::opCategory(op) == ew::CAT_COMPARE && d0 == d1 && rd == CV_8U)
+               ? ew::getCmpFunc(op, d0) : ew::TKernel{};
+}
 
 #ifdef HAVE_OPENCL
 
@@ -205,7 +286,7 @@ void cv::bitwise_and(InputArray a, InputArray b, OutputArray c, InputArray mask)
 
     CV_OCL_RUN((a.isUMat() || b.isUMat() || c.isUMat()) && a.dims() <= 2 && b.dims() <= 2,
                bitwise_op_ocl(a, b, c, mask, OCL_OP_AND))
-    arithm_op(ew::OP_AND, a, b, c, mask, -1, /*oclop=*/-1, /*muldiv=*/false);
+    arithm_op(ew::OP_AND, &resolveAnd, a, b, c, mask, -1, /*oclop=*/-1, /*muldiv=*/false, Scalar(1), &ew::getSelectFunc);
 }
 
 void cv::bitwise_or(InputArray a, InputArray b, OutputArray c, InputArray mask)
@@ -214,7 +295,7 @@ void cv::bitwise_or(InputArray a, InputArray b, OutputArray c, InputArray mask)
 
     CV_OCL_RUN((a.isUMat() || b.isUMat() || c.isUMat()) && a.dims() <= 2 && b.dims() <= 2,
                bitwise_op_ocl(a, b, c, mask, OCL_OP_OR))
-    arithm_op(ew::OP_OR, a, b, c, mask, -1, /*oclop=*/-1, /*muldiv=*/false);
+    arithm_op(ew::OP_OR, &resolveOr, a, b, c, mask, -1, /*oclop=*/-1, /*muldiv=*/false, Scalar(1), &ew::getSelectFunc);
 }
 
 void cv::bitwise_xor(InputArray a, InputArray b, OutputArray c, InputArray mask)
@@ -223,7 +304,7 @@ void cv::bitwise_xor(InputArray a, InputArray b, OutputArray c, InputArray mask)
 
     CV_OCL_RUN((a.isUMat() || b.isUMat() || c.isUMat()) && a.dims() <= 2 && b.dims() <= 2,
                bitwise_op_ocl(a, b, c, mask, OCL_OP_XOR))
-    arithm_op(ew::OP_XOR, a, b, c, mask, -1, /*oclop=*/-1, /*muldiv=*/false);
+    arithm_op(ew::OP_XOR, &resolveXor, a, b, c, mask, -1, /*oclop=*/-1, /*muldiv=*/false, Scalar(1), &ew::getSelectFunc);
 }
 
 void cv::bitwise_not(InputArray a, OutputArray c, InputArray mask)
@@ -233,21 +314,21 @@ void cv::bitwise_not(InputArray a, OutputArray c, InputArray mask)
     // CV_Bool has no OpenCL type and needs a logical NOT, so it always uses the CPU kernel
     CV_OCL_RUN((a.isUMat() || c.isUMat()) && a.dims() <= 2 && a.depth() != CV_Bool,
                bitwise_op_ocl(a, a, c, mask, OCL_OP_NOT))
-    unary_op(ew::OP_NOT, a, c, mask, -1);
+    unary_op(ew::OP_NOT, &resolveNot, a, c, mask, -1, Scalar(), &ew::getSelectFunc);
 }
 
 void cv::max( InputArray src1, InputArray src2, OutputArray dst )
 {
     CV_INSTRUMENT_REGION();
 
-    arithm_op(ew::OP_MAX, src1, src2, dst, noArray(), -1, OCL_OP_MAX, false);
+    arithm_op(ew::OP_MAX, &resolveMax, src1, src2, dst, noArray(), -1, OCL_OP_MAX, false);
 }
 
 void cv::min( InputArray src1, InputArray src2, OutputArray dst )
 {
     CV_INSTRUMENT_REGION();
 
-    arithm_op(ew::OP_MIN, src1, src2, dst, noArray(), -1, OCL_OP_MIN, false);
+    arithm_op(ew::OP_MIN, &resolveMin, src1, src2, dst, noArray(), -1, OCL_OP_MIN, false);
 }
 
 
@@ -600,8 +681,10 @@ static bool shapesBroadcastCompat(InputArray a, int acn, InputArray b, int bcn)
 // kernel call instead. Same tier boundary as math_op's MATH_OP_SMALL for cv::exp.
 enum { ARITHM_SMALL_DIRECT = 100000 };
 
-static void arithm_op(ew::TOp op, InputArray src1, InputArray src2, OutputArray dst,
-                      InputArray mask, int dtype, int oclop, bool muldiv, const Scalar& params)
+static void arithm_op(ew::TOp op, ew::TExpr::KernelResolver resolver,
+                      InputArray src1, InputArray src2, OutputArray dst,
+                      InputArray mask, int dtype, int oclop, bool muldiv, const Scalar& params,
+                      SelectFn selectFn)
 {
     if (src1.empty() || src2.empty())          // empty inputs -> empty result
     {
@@ -627,7 +710,7 @@ static void arithm_op(ew::TOp op, InputArray src1, InputArray src2, OutputArray 
             return;
     }
 
-    const bool haveMask = !mask.empty();
+    const bool haveMask = selectFn && !mask.empty();
     const int cn1 = src1.channels(), cn2 = src2.channels();
     bool s1 = isScalarArg(src1, src2), s2 = isScalarArg(src2, src1);
     if (s1 && s2)
@@ -706,7 +789,7 @@ static void arithm_op(ew::TOp op, InputArray src1, InputArray src2, OutputArray 
         pm1->isContinuous() && pm2->isContinuous() &&
         pm1->total()*cn1 <= (size_t)ARITHM_SMALL_DIRECT)
     {
-        ew::TKernel k = ew::getElemwiseFunc(op, rdepth, rdepth, ew::EW_DEPTH_NONE, rdepth);
+        ew::TKernel k = resolver(op, rdepth, rdepth, ew::EW_DEPTH_NONE, rdepth);
         if (k.fptr)
         {
             dst.createSameSize(src1, pm1->type());   // whole-shape transfer, not piecemeal dims+sizes
@@ -723,7 +806,7 @@ static void arithm_op(ew::TOp op, InputArray src1, InputArray src2, OutputArray 
 
     // operand order = (src1, src2): an array becomes an INPUT, a scalar a flexible per-channel CONST
     // read straight from the caller's inline storage (getObj()), no Mat / convertTo.
-    ew::TExpr p;
+    ew::TExpr p(resolver);
     auto addOperand = [&](InputArray src, bool isScalar, const Mat* m, int otherCn) -> int {
         if (!isScalar)
             return p.addInput(m->depth());
@@ -753,7 +836,7 @@ static void arithm_op(ew::TOp op, InputArray src1, InputArray src2, OutputArray 
     const int r = p.emitBinary(op, a0, a1, rdepth, params);   // result temp (mask-free => none); scale
                                                         // rides params[0] (mul/div), {a,b,g} for addW
     if (haveMask)
-        p.addInsn(ew::OP_SELECT, sMask, r, sOut, sOut);
+        p.addInsn(ew::OP_SELECT, sMask, r, sOut, sOut, selectFn(pmask->depth(), rdepth));
     else
         p.moveToOutput(r, sOut);
     p.compile();
@@ -788,8 +871,9 @@ static void arithm_op(ew::TOp op, InputArray src1, InputArray src2, OutputArray 
 // optional write-mask; result depth = dtype (>=0), else a fixed-type dst's depth, else the input
 // depth. Mirrors arithm_op's build/mask/exec tail with a single input and no scalar operand. OpenCL is
 // run by the caller (bitwise_op_ocl), so this is the CPU engine only.
-static void unary_op(ew::TOp op, InputArray src, OutputArray dst, InputArray mask,
-                     int dtype, const Scalar& params)
+static void unary_op(ew::TOp op, ew::TExpr::KernelResolver resolver,
+                     InputArray src, OutputArray dst, InputArray mask,
+                     int dtype, const Scalar& params, SelectFn selectFn)
 {
     if (src.empty())
     {
@@ -799,7 +883,7 @@ static void unary_op(ew::TOp op, InputArray src, OutputArray dst, InputArray mas
         return;
     }
 
-    const bool haveMask = !mask.empty();
+    const bool haveMask = selectFn && !mask.empty();
     // in-place (dst aliases src): keep a header copy so a shape/type-changing dst.create() can't free
     // src's data mid-op (matches arithm_op). A fixed-size/type dst never reallocs, so this is only for
     // an explicit dtype change.
@@ -811,7 +895,7 @@ static void unary_op(ew::TOp op, InputArray src, OutputArray dst, InputArray mas
     const int rdepth = dtype >= 0 ? CV_MAT_DEPTH(dtype)
                      : (dst.fixedType() ? dst.depth() : psrc->depth());
 
-    ew::TExpr p;
+    ew::TExpr p(resolver);
     const int a0 = p.addInput(psrc->depth());
     int sMask = 0;
     const Mat* pmask = nullptr;
@@ -824,7 +908,7 @@ static void unary_op(ew::TOp op, InputArray src, OutputArray dst, InputArray mas
     const int sOut = p.addOutput(rdepth);
     const int r = p.emitUnary(op, a0, rdepth, params);
     if (haveMask)
-        p.addInsn(ew::OP_SELECT, sMask, r, sOut, sOut);
+        p.addInsn(ew::OP_SELECT, sMask, r, sOut, sOut, selectFn(pmask->depth(), rdepth));
     else
         p.moveToOutput(r, sOut);
     p.compile();
@@ -852,7 +936,7 @@ void cv::add( InputArray src1, InputArray src2, OutputArray dst,
 {
     CV_INSTRUMENT_REGION();
 
-    arithm_op(ew::OP_ADD, src1, src2, dst, mask, dtype, OCL_OP_ADD, false);
+    arithm_op(ew::OP_ADD, &resolveAdd, src1, src2, dst, mask, dtype, OCL_OP_ADD, false, Scalar(1), &ew::getSelectFunc);
 }
 
 void cv::subtract( InputArray src1, InputArray src2, OutputArray dst,
@@ -860,14 +944,14 @@ void cv::subtract( InputArray src1, InputArray src2, OutputArray dst,
 {
     CV_INSTRUMENT_REGION();
 
-    arithm_op(ew::OP_SUB, src1, src2, dst, mask, dtype, OCL_OP_SUB, false);
+    arithm_op(ew::OP_SUB, &resolveSub, src1, src2, dst, mask, dtype, OCL_OP_SUB, false, Scalar(1), &ew::getSelectFunc);
 }
 
 void cv::absdiff( InputArray src1, InputArray src2, OutputArray dst )
 {
     CV_INSTRUMENT_REGION();
 
-    arithm_op(ew::OP_ABSDIFF, src1, src2, dst, noArray(), -1, OCL_OP_ABSDIFF, false);
+    arithm_op(ew::OP_ABSDIFF, &resolveAbsdiff, src1, src2, dst, noArray(), -1, OCL_OP_ABSDIFF, false);
 }
 
 void cv::copyTo(InputArray _src, OutputArray _dst, InputArray _mask)
@@ -890,7 +974,7 @@ void multiply(InputArray src1, InputArray src2,
     CV_INSTRUMENT_REGION();
 
     const int oclop = std::abs(scale - 1.0) < DBL_EPSILON ? OCL_OP_MUL : OCL_OP_MUL_SCALE;
-    arithm_op(ew::OP_MUL, src1, src2, dst, noArray(), dtype, oclop, /*muldiv*/ true, Scalar(scale));
+    arithm_op(ew::OP_MUL, &resolveMul, src1, src2, dst, noArray(), dtype, oclop, /*muldiv*/ true, Scalar(scale));
 }
 
 void divide(InputArray src1, InputArray src2,
@@ -898,7 +982,7 @@ void divide(InputArray src1, InputArray src2,
 {
     CV_INSTRUMENT_REGION();
 
-    arithm_op(ew::OP_DIV, src1, src2, dst, noArray(), dtype, OCL_OP_DIV_SCALE, /*muldiv*/ true, Scalar(scale));
+    arithm_op(ew::OP_DIV, &resolveDiv, src1, src2, dst, noArray(), dtype, OCL_OP_DIV_SCALE, /*muldiv*/ true, Scalar(scale));
 }
 
 void divide(double scale, InputArray src2,
@@ -922,7 +1006,7 @@ void divide(double scale, InputArray src2,
     Mat numerator(MatShape::scalar(), src2.depth(), &one);
     scalarToRawData(Scalar(1), &one, src2.depth(), 1);       // write `1` in src2's depth (no allocation)
     const int rtype = (dtype < 0 && !dst.fixedType()) ? src2.depth() : dtype;
-    arithm_op(ew::OP_DIV, numerator, src2, dst, noArray(), rtype, OCL_OP_RECIP_SCALE, /*muldiv*/ true, Scalar(scale));
+    arithm_op(ew::OP_DIV, &resolveDiv, numerator, src2, dst, noArray(), rtype, OCL_OP_RECIP_SCALE, /*muldiv*/ true, Scalar(scale));
 }
 
 UMat UMat::mul(InputArray m, double scale) const
@@ -943,7 +1027,7 @@ void cv::addWeighted( InputArray src1, double alpha, InputArray src2,
 {
     CV_INSTRUMENT_REGION();
 
-    arithm_op(ew::OP_ADDW, src1, src2, dst, noArray(), dtype, OCL_OP_ADDW, /*muldiv*/ true,
+    arithm_op(ew::OP_ADDW, &resolveAddW, src1, src2, dst, noArray(), dtype, OCL_OP_ADDW, /*muldiv*/ true,
               Scalar(alpha, beta, gamma));
 }
 
@@ -1147,7 +1231,7 @@ void cv::compare(InputArray _src1, InputArray _src2, OutputArray _dst, int op)
     ew::TOp cmpOp = op == CMP_EQ ? ew::OP_CMP_EQ : op == CMP_NE ? ew::OP_CMP_NE :
                     op == CMP_LT ? ew::OP_CMP_LT : op == CMP_LE ? ew::OP_CMP_LE :
                     op == CMP_GT ? ew::OP_CMP_GT : ew::OP_CMP_GE;
-    arithm_op(cmpOp, _src1, _src2, _dst, noArray(), CV_8U, /*oclop=*/-1, /*muldiv=*/false);
+    arithm_op(cmpOp, &resolveCmp, _src1, _src2, _dst, noArray(), CV_8U, /*oclop=*/-1, /*muldiv=*/false);
 }
 
 /****************************************************************************************\

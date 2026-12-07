@@ -447,7 +447,31 @@ void polarToCart( InputArray src1, InputArray src2,
 //    1-instruction program via compile()/exec().
 enum { MATH_OP_SMALL = 100000 };     // elements; tune with a benchmark if the crossover moves
 
-static void math_op(ew::TOp op, InputArray _src, OutputArray _dst)
+static ew::TKernel resolveExp(ew::TOp op, int d0, int, int, int rd)
+{
+    if (op == ew::OP_CAST) return ew::getCastNoScaleFunc(d0, rd);
+    return (op == ew::OP_EXP && rd == d0) ? ew::getExpFunc(d0) : ew::TKernel{};
+}
+
+static ew::TKernel resolveLog(ew::TOp op, int d0, int, int, int rd)
+{
+    if (op == ew::OP_CAST) return ew::getCastNoScaleFunc(d0, rd);
+    return (op == ew::OP_LOG && rd == d0) ? ew::getLogFunc(d0) : ew::TKernel{};
+}
+
+static ew::TKernel resolveSqrt(ew::TOp op, int d0, int, int, int rd)
+{
+    if (op == ew::OP_CAST) return ew::getCastNoScaleFunc(d0, rd);
+    return (op == ew::OP_SQRT && rd == d0) ? ew::getSqrtFunc(d0) : ew::TKernel{};
+}
+
+static ew::TKernel resolvePow(ew::TOp op, int d0, int d1, int, int rd)
+{
+    if (op == ew::OP_CAST) return ew::getCastNoScaleFunc(d0, rd);
+    return (op == ew::OP_POW && d0 == d1) ? ew::getPowFunc(d0, rd) : ew::TKernel{};
+}
+
+static void math_op(ew::TOp op, ew::TExpr::KernelResolver resolver, InputArray _src, OutputArray _dst)
 {
     int type = _src.type(), depth = CV_MAT_DEPTH(type);
     CV_Assert(depth == CV_16F || depth == CV_16BF || depth == CV_32F || depth == CV_64F);
@@ -461,7 +485,7 @@ static void math_op(ew::TOp op, InputArray _src, OutputArray _dst)
     const size_t total = src.total() * src.channels();
     if (src.isContinuous() && dst.isContinuous() && total <= (size_t)MATH_OP_SMALL)
     {
-        ew::TKernel k = ew::getMathFunc(op, depth);
+        ew::TKernel k = resolver(op, depth, ew::EW_DEPTH_NONE, ew::EW_DEPTH_NONE, depth);
         CV_Assert(k.fptr);
         static const double noparams[4] = {};
         k.fptr(src.data, 0, 1, nullptr, 0, 0, nullptr, 0, 0,
@@ -469,7 +493,7 @@ static void math_op(ew::TOp op, InputArray _src, OutputArray _dst)
         return;
     }
 
-    ew::TExpr p;
+    ew::TExpr p(resolver);
     const int a = p.addInput(depth);
     const int out = p.addOutput(depth);
     p.moveToOutput(p.emitUnary(op, a, depth), out);
@@ -487,7 +511,7 @@ void exp( InputArray _src, OutputArray _dst )
     CV_OCL_RUN(_dst.isUMat() && _src.dims() <= 2 && (depth == CV_32F || depth == CV_64F),
                ocl_math_op(_src, noArray(), _dst, OCL_OP_EXP))
 
-    math_op(ew::OP_EXP, _src, _dst);
+    math_op(ew::OP_EXP, &resolveExp, _src, _dst);
 }
 
 
@@ -504,7 +528,7 @@ void log( InputArray _src, OutputArray _dst )
     CV_OCL_RUN( _dst.isUMat() && _src.dims() <= 2 && (depth == CV_32F || depth == CV_64F),
                 ocl_math_op(_src, noArray(), _dst, OCL_OP_LOG))
 
-    math_op(ew::OP_LOG, _src, _dst);
+    math_op(ew::OP_LOG, &resolveLog, _src, _dst);
 }
 
 /****************************************************************************************\
@@ -884,7 +908,7 @@ iPow_f( const void* _src, void* _dst, int len, int power0 )
 
 typedef void (*IPowFunc)( const void* src, void* dst, int len, int power );
 
-static IPowFunc ipowTab[CV_DEPTH_MAX] =
+static constexpr IPowFunc ipowTab[CV_DEPTH_MAX] =
 {
     iPow_i<uchar, unsigned>, iPow_i<schar, int>, iPow_i<ushort, unsigned>, iPow_i<short, int>,
     iPow_i<int, int>, iPow_f<float>, iPow_f<double>, 0
@@ -1069,7 +1093,7 @@ void pow( InputArray _src, double power, OutputArray _dst )
         }
     }
 
-    ew::TExpr prog;
+    ew::TExpr prog(&resolvePow);
     const int a = prog.addInput(depth);
     const int c = prog.addConst(ew::EW_DEPTH_NONE, Scalar(power), 1);
     const int out = prog.addOutput(depth);
@@ -1083,12 +1107,14 @@ void sqrt(InputArray a, OutputArray b)
 {
     CV_INSTRUMENT_REGION();
 
+#ifdef HAVE_OPENCL
     if (b.isUMat() && a.dims() <= 2)     // the OpenCL route (via ocl_pow) is unchanged
     {
         cv::pow(a, 0.5, b);
         return;
     }
-    math_op(ew::OP_SQRT, a, b);
+#endif
+    math_op(ew::OP_SQRT, &resolveSqrt, a, b);
 }
 
 /************************** CheckArray for NaN's, Inf's *********************************/

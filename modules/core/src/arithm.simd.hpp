@@ -315,6 +315,11 @@ TKernel getAddWeightedFunc_(int T, int R);                   // OP_ADDW, a*alpha
 TKernel getSelectFunc_(int mdepth, int T);   // OP_SELECT: 1-byte mask, a/b/dst of T (by esz)
 TKernel getClampFunc_(int T);                // OP_CLAMP: min(max(x, lo), hi), all operands of T
 TKernel getCastFunc_(int sdepth, int ddepth, bool scaled);   // OP_CAST / OP_CONVERT_SCALE
+TKernel getCastNoScaleFunc_(int sdepth, int ddepth);
+TKernel getCastScaleFunc_(int sdepth, int ddepth);
+TKernel getAndFunc_(int esz);
+TKernel getOrFunc_(int esz);
+TKernel getXorFunc_(int esz);
 
 #ifndef CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY
 
@@ -1425,6 +1430,10 @@ static KernelFunc bitwiseByEsz(int esz)
     }
 }
 
+TKernel getAndFunc_(int esz) { return {bitwiseByEsz<EwAnd>(esz), nullptr, 0}; }
+TKernel getOrFunc_(int esz)  { return {bitwiseByEsz<EwOr >(esz), nullptr, 0}; }
+TKernel getXorFunc_(int esz) { return {bitwiseByEsz<EwXor>(esz), nullptr, 0}; }
+
 TKernel getBitwiseFunc_(TOp op, int esz)
 {
     KernelFunc f = nullptr;
@@ -1890,10 +1899,19 @@ static int castKernel(const void* src0_, size_t s0y, size_t s0x,
 
 // OP_CAST / OP_CONVERT_SCALE: wrap core's convert BinaryFunc (carried in kernel.userdata) in
 // castKernel, which runs it over the distinct sub-region and then expands across broadcast axes.
+TKernel getCastNoScaleFunc_(int sdepth, int ddepth)
+{
+    return {castKernel, (void*)getConvertFunc(sdepth, ddepth), CV_ELEM_SIZE1(ddepth)};
+}
+
+TKernel getCastScaleFunc_(int sdepth, int ddepth)
+{
+    return {castKernel, (void*)getConvertScaleFunc(sdepth, ddepth), CV_ELEM_SIZE1(ddepth)};
+}
+
 TKernel getCastFunc_(int sdepth, int ddepth, bool scaled)
 {
-    BinaryFunc cvt = scaled ? getConvertScaleFunc(sdepth, ddepth) : getConvertFunc(sdepth, ddepth);
-    return {castKernel, (void*)cvt, CV_ELEM_SIZE1(ddepth)};
+    return scaled ? getCastScaleFunc_(sdepth, ddepth) : getCastNoScaleFunc_(sdepth, ddepth);
 }
 
 // Non-template wrappers around the templated kernel selectors (ADD/SUB share getAddSubFunc, MIN/MAX

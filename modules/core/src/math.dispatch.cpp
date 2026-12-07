@@ -69,6 +69,74 @@ static TKernel probeHalUnary(HalFunc fn)
 // The engine's OWN kernel for (op, T) - v_exp/v_log & co, no HAL/IPP tiers. The final fallback of
 // getMathFunc, and what hal::exp32f & co use as THEIR built-in implementation (the former table
 // kernels are gone), via mathSpanEngine below.
+TKernel getSqrtFunc(int T)
+{
+    CV_CPU_DISPATCH(getSqrtFunc_, (T), CV_CPU_DISPATCH_MODES_ALL);
+}
+
+static TKernel getEngineExpFunc(int T)
+{
+    CV_CPU_DISPATCH(getExpFunc_, (T), CV_CPU_DISPATCH_MODES_ALL);
+}
+
+static TKernel getEngineLogFunc(int T)
+{
+    CV_CPU_DISPATCH(getLogFunc_, (T), CV_CPU_DISPATCH_MODES_ALL);
+}
+
+TKernel getExpFunc(int T)
+{
+    // IPP now rides the cv_hal_* hooks too (hal/ipp), so the single probe below picks it up
+    // together with any external vendor HAL - no separate IPP tier needed here.
+    // probe results are process-lifetime stable; cache them (thread-safe magic statics)
+    if (T == CV_32F)
+    {
+        static const TKernel k = probeHalUnary<float>(cv_hal_exp32f);
+        if (k.fptr)
+            return k;
+    }
+    else if (T == CV_64F)
+    {
+        static const TKernel k = probeHalUnary<double>(cv_hal_exp64f);
+        if (k.fptr)
+            return k;
+    }
+    return getEngineExpFunc(T);
+}
+
+TKernel getLogFunc(int T)
+{
+    if (T == CV_32F)
+    {
+        static const TKernel k = probeHalUnary<float>(cv_hal_log32f);
+        if (k.fptr)
+            return k;
+    }
+    else if (T == CV_64F)
+    {
+        static const TKernel k = probeHalUnary<double>(cv_hal_log64f);
+        if (k.fptr)
+            return k;
+    }
+    return getEngineLogFunc(T);
+}
+
+void mathSpanExp(int depth, const void* src, void* dst, int n)
+{
+    TKernel k = getEngineExpFunc(depth);
+    CV_Assert(k.fptr);
+    const double noparams[4] = {};
+    k.fptr(src, 0, 1, nullptr, 0, 0, nullptr, 0, 0, dst, 0, n, 1, noparams, k.flags, k.userdata);
+}
+
+void mathSpanLog(int depth, const void* src, void* dst, int n)
+{
+    TKernel k = getEngineLogFunc(depth);
+    CV_Assert(k.fptr);
+    const double noparams[4] = {};
+    k.fptr(src, 0, 1, nullptr, 0, 0, nullptr, 0, 0, dst, 0, n, 1, noparams, k.flags, k.userdata);
+}
+
 static TKernel getEngineMathFunc(TOp op, int T)
 {
     CV_CPU_DISPATCH(getMathFunc_,   (op, T),      CV_CPU_DISPATCH_MODES_ALL);
@@ -85,20 +153,10 @@ void mathSpanEngine(TOp op, int depth, const void* src, void* dst, int n)
 
 TKernel getMathFunc(TOp op, int T)
 {
-    if ((op == OP_EXP || op == OP_LOG) && (T == CV_32F || T == CV_64F))
-    {
-        // IPP now rides the cv_hal_* hooks too (hal/ipp), so the single probe below picks it up
-        // together with any external vendor HAL - no separate IPP tier needed here.
-        // probe results are process-lifetime stable; cache them (thread-safe magic statics)
-        static const TKernel exp32 = probeHalUnary<float >(cv_hal_exp32f);
-        static const TKernel exp64 = probeHalUnary<double>(cv_hal_exp64f);
-        static const TKernel log32 = probeHalUnary<float >(cv_hal_log32f);
-        static const TKernel log64 = probeHalUnary<double>(cv_hal_log64f);
-        const TKernel* k = op == OP_EXP ? (T == CV_32F ? &exp32 : &exp64)
-                                        : (T == CV_32F ? &log32 : &log64);
-        if (k->fptr)
-            return *k;
-    }
+    if (op == OP_EXP)
+        return getExpFunc(T);
+    if (op == OP_LOG)
+        return getLogFunc(T);
     return getEngineMathFunc(op, T);
 }
 

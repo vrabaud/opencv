@@ -185,13 +185,22 @@ CV_EXPORTS TKernel getNotFunc(int depth);                    // OP_NOT, by eleme
 CV_EXPORTS TKernel getAddWeightedFunc(int T, int R);         // OP_ADDW, a*alpha+b*beta+gamma (T x T -> R)
 CV_EXPORTS TKernel getSelectFunc(int mdepth, int T);         // OP_SELECT: 1-byte mask, a/b/dst of T
 CV_EXPORTS TKernel getClampFunc(int T);                      // OP_CLAMP: min(max(x, lo), hi), all of T
+CV_EXPORTS TKernel getCastNoScaleFunc(int sdepth, int ddepth);
+CV_EXPORTS TKernel getAndFunc(int esz);
+CV_EXPORTS TKernel getOrFunc(int esz);
+CV_EXPORTS TKernel getXorFunc(int esz);
 // math.dispatch.cpp (kernels in math.simd.hpp):
+CV_EXPORTS TKernel getSqrtFunc(int T);
+CV_EXPORTS TKernel getExpFunc(int T);
+CV_EXPORTS TKernel getLogFunc(int T);
 CV_EXPORTS TKernel getMathFunc(TOp op, int T);               // unary math (OP_SQRT..OP_RELU), T -> T,
                                                              // T in {f16, bf16, f32, f64}; exp/log at
                                                              // f32/f64 route through HAL/IPP when installed
 // the engine's OWN vector kernel over one contiguous span - the built-in implementation behind
 // cv::hal::exp32f & co (their table kernels are gone), and getMathFunc's final fallback
 CV_EXPORTS void mathSpanEngine(TOp op, int depth, const void* src, void* dst, int n);
+CV_EXPORTS void mathSpanExp(int depth, const void* src, void* dst, int n);
+CV_EXPORTS void mathSpanLog(int depth, const void* src, void* dst, int n);
 // getPowFunc is declared above with the arithm getters but LIVES in math.dispatch.cpp too
 // (powKernel: special-cased scalar exponents + the exp(y*log(x)) general path)
 
@@ -274,7 +283,11 @@ struct CV_EXPORTS TExpr
                                              // elem size (set by compile()); [nbuffers] = temp bytes
                                              // per output element.
 
+    typedef TKernel (*KernelResolver)(TOp op, int depth0, int depth1, int depth2, int rdepth);
+    KernelResolver resolver = nullptr;
     TExpr();
+    explicit TExpr(KernelResolver _resolver);
+    TKernel resolveOp(TOp op, int d0, int d1, int d2, int rdepth) const;
     void clear();                            // reset to an empty program (slot 0 = NONE)
     void dump(std::ostream& os) const;       // human-readable slot table + instruction list (debug)
 

@@ -54,6 +54,9 @@ CV_CPU_OPTIMIZATION_NAMESPACE_BEGIN
 // ---- per-op kernel entry points for THIS baseline (the regular dispatchers in
 //      math.dispatch.cpp reach them through CV_CPU_DISPATCH). ----
 TKernel getMathFunc_(TOp op, int T);                 // unary math, T -> T, T in {f16, bf16, f32, f64}
+TKernel getSqrtFunc_(int T);
+TKernel getExpFunc_(int T);
+TKernel getLogFunc_(int T);
 TKernel getPowFunc_(int T, int R);                   // OP_POW, T x T -> T (R must equal T)
 
 #ifndef CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY
@@ -469,6 +472,10 @@ static KernelFunc mathByDepth(int T)
     default:      return nullptr;
     }
 }
+
+TKernel getSqrtFunc_(int T) { return {mathByDepth<MSqrt>(T), nullptr, 0}; }
+TKernel getExpFunc_(int T)  { return {mathByDepth<MExp >(T), nullptr, 0}; }
+TKernel getLogFunc_(int T)  { return {mathByDepth<MLog >(T), nullptr, 0}; }
 
 TKernel getMathFunc_(TOp op, int T)
 {

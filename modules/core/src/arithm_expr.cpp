@@ -391,12 +391,12 @@ int TExpr::emitBinary(TOp op, int a, int b, int rdepth, const Scalar& params)
             CV_Error(Error::StsNotImplemented, "addWeighted: CV_Bool inputs are not supported, cast explicitly "
                      "first, e.g. cv::texpr(\"uint8({0})*{1} + uint8({2})*{3}\", {a, alpha, b, beta})");
         if (rdepth == EW_DEPTH_NONE) rdepth = Tt;              // default dtype = input depth
-        TKernel k = getElemwiseFunc(OP_ADDW, Tt, Tt, EW_DEPTH_NONE, rdepth);
+        TKernel k = resolveOp(OP_ADDW, Tt, Tt, EW_DEPTH_NONE, rdepth);
         int outD = rdepth;
         if (!k.fptr)                                          // no direct T->rdepth kernel: compute at T's natural work depth, cast after
         {
             outD = (Tt==CV_32U || Tt==CV_32S || Tt==CV_64U || Tt==CV_64S || Tt==CV_64F) ? CV_64F : CV_32F;
-            k = getElemwiseFunc(OP_ADDW, Tt, Tt, EW_DEPTH_NONE, outD);
+            k = resolveOp(OP_ADDW, Tt, Tt, EW_DEPTH_NONE, outD);
             CV_Assert(k.fptr && "ew: no kernel for this op/type combination");
         }
         const int out = addTemp(outD);
@@ -555,7 +555,7 @@ int TExpr::emitBinary(TOp op, int a, int b, int rdepth, const Scalar& params)
                     const int vbits = kind[c]==CTRUE ? 3 : 0;  // V: always-true -> 255, else 0
                     patchFlags |= (mbits | (vbits << 2)) << (EW_CMP_PATCH_SHIFT + c*4);
                 }
-                TKernel kern = getElemwiseFunc(fam, base, base, EW_DEPTH_NONE, result);
+                TKernel kern = resolveOp(fam, base, base, EW_DEPTH_NONE, result);
                 kern.flags |= EW_CMP_PATCH | patchFlags;
                 const int out = addTemp(result);
                 addInsn(fam, a, addConst(base, ts, cn), 0, out, kern);
@@ -656,10 +656,9 @@ int TExpr::emitBinary(TOp op, int a, int b, int rdepth, const Scalar& params)
     int c0 = maybeAddCast(s0, depth), c1 = maybeAddCast(s1, depth);
 
     // emit `depth -> result` directly when a kernel exists, else compute in `wide` and cast down.
-    // OP_DIV resolves via getDivFunc (carrying the /0 guard); every other op via getElemwiseFunc.
+    // OP_DIV passes the /0 guard in depth2 (1 = guarded, 0 = unguarded).
     auto resolve = [&](int rd) {
-        return op == OP_DIV ? getDivFunc(depth, rd, divGuard)
-                            : getElemwiseFunc(op, depth, depth, EW_DEPTH_NONE, rd);
+        return resolveOp(op, depth, depth, op == OP_DIV ? (divGuard ? 1 : 0) : EW_DEPTH_NONE, rd);
     };
     TKernel k = resolve(result);
     if (k.fptr)
@@ -745,14 +744,14 @@ int TExpr::emitUnary(TOp op, int a, int rdepth, const Scalar& params)
     int s0 = isFlexConst(*this, a) ? typedConstFrom(a, depth) : a;
     int c0 = maybeAddCast(s0, depth);
 
-    TKernel k = getElemwiseFunc(op, depth, EW_DEPTH_NONE, EW_DEPTH_NONE, result);
+    TKernel k = resolveOp(op, depth, EW_DEPTH_NONE, EW_DEPTH_NONE, result);
     if (k.fptr)
     {
         int res = addTemp(result);
         addInsn(op, c0, 0, 0, res, k, params);
         return res;
     }
-    k = getElemwiseFunc(op, depth, EW_DEPTH_NONE, EW_DEPTH_NONE, wide);
+    k = resolveOp(op, depth, EW_DEPTH_NONE, EW_DEPTH_NONE, wide);
     CV_Assert(k.fptr && "ew: no kernel for this op/type combination");
     int w = addTemp(wide);
     addInsn(op, c0, 0, 0, w, k, params);
@@ -796,7 +795,7 @@ int TExpr::emitTernary(TOp op, int a, int b, int c, int rdepth)
         return isFlexConst(*this, s) ? typedConstFrom(s, result) : maybeAddCast(s, result);
     };
     int c0 = typed(a), c1 = typed(b), c2 = typed(c);
-    TKernel k = getElemwiseFunc(op, result, result, result, result);
+    TKernel k = resolveOp(op, result, result, result, result);
     CV_Assert(k.fptr && "ew: no kernel for this op/type combination");
     int res = addTemp(result);
     addInsn(op, c0, c1, c2, res, k);
@@ -1016,9 +1015,19 @@ static int opCost(TOp op)
     }
 }
 
-TExpr::TExpr()
+TExpr::TExpr() : resolver(&getElemwiseFunc)
 {
     clear();
+}
+
+TExpr::TExpr(KernelResolver _resolver) : resolver(_resolver)
+{
+    clear();
+}
+
+TKernel TExpr::resolveOp(TOp op, int d0, int d1, int d2, int rdepth) const
+{
+    return resolver ? resolver(op, d0, d1, d2, rdepth) : TKernel{};
 }
 
 // Reset to an empty program: drop all instructions/slots and re-seat slot 0 = NONE.
@@ -1154,7 +1163,7 @@ int TExpr::addInsn(TOp op, int a0, int a1, int a2, int result, const Scalar& par
     int d0 = a0 ? arginfo[a0].depth : EW_DEPTH_NONE;
     int d1 = a1 ? arginfo[a1].depth : EW_DEPTH_NONE;
     int d2 = a2 ? arginfo[a2].depth : EW_DEPTH_NONE;
-    TKernel k = getElemwiseFunc(op, d0, d1, d2, arginfo[result].depth);
+    TKernel k = resolveOp(op, d0, d1, d2, arginfo[result].depth);
     CV_Assert(k.fptr && "ew: no kernel for this op/type combination");
     return addInsn(op, a0, a1, a2, result, k, params);
 }

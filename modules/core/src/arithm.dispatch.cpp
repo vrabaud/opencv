@@ -31,16 +31,20 @@ TKernel getNotFunc(int depth)               { CV_CPU_DISPATCH(getNotFunc_,     (
 TKernel getAddWeightedFunc(int T, int R)    { CV_CPU_DISPATCH(getAddWeightedFunc_, (T, R),      CV_CPU_DISPATCH_MODES_ALL); }
 TKernel getSelectFunc(int mdepth, int T)    { CV_CPU_DISPATCH(getSelectFunc_,  (mdepth, T),     CV_CPU_DISPATCH_MODES_ALL); }
 TKernel getClampFunc(int T)                 { CV_CPU_DISPATCH(getClampFunc_,   (T),             CV_CPU_DISPATCH_MODES_ALL); }
-static TKernel getCastFunc(int sd, int dd, bool scaled)
-                                            { CV_CPU_DISPATCH(getCastFunc_,    (sd, dd, scaled),CV_CPU_DISPATCH_MODES_ALL); }
+TKernel getCastNoScaleFunc(int sd, int dd)  { CV_CPU_DISPATCH(getCastNoScaleFunc_, (sd, dd),    CV_CPU_DISPATCH_MODES_ALL); }
+static TKernel getCastScaleFunc(int sd, int dd)
+                                            { CV_CPU_DISPATCH(getCastScaleFunc_, (sd, dd),      CV_CPU_DISPATCH_MODES_ALL); }
+TKernel getAndFunc(int esz)                 { CV_CPU_DISPATCH(getAndFunc_,     (esz),           CV_CPU_DISPATCH_MODES_ALL); }
+TKernel getOrFunc(int esz)                  { CV_CPU_DISPATCH(getOrFunc_,      (esz),           CV_CPU_DISPATCH_MODES_ALL); }
+TKernel getXorFunc(int esz)                 { CV_CPU_DISPATCH(getXorFunc_,     (esz),           CV_CPU_DISPATCH_MODES_ALL); }
 
 // ---- tier 3: op-level dispatcher used by the compiler --------------------------------------------
 TKernel getElemwiseFunc(TOp op, int depth0, int depth1, int depth2, int rdepth)
 {
     (void)depth2;
 
-    if (op == OP_CAST)          return getCastFunc(depth0, rdepth, false);
-    if (op == OP_CONVERT_SCALE) return getCastFunc(depth0, rdepth, true);
+    if (op == OP_CAST)          return getCastNoScaleFunc(depth0, rdepth);
+    if (op == OP_CONVERT_SCALE) return getCastScaleFunc(depth0, rdepth);
 
     if (op == OP_ADD || op == OP_SUB)
     {
@@ -63,8 +67,9 @@ TKernel getElemwiseFunc(TOp op, int depth0, int depth1, int depth2, int rdepth)
         if (op == OP_MUL) return getMulFunc(depth0, rdepth);
         if (op == OP_POW) return getPowFunc(depth0, rdepth);
         // integer inputs guard divide-by-zero (-> 0); floats do not (a/0 -> inf, matching cv::divide).
+        // Callers can override the guard explicitly via depth2 (1 = guarded, 0 = unguarded).
         const bool isflt = depth0==CV_16F || depth0==CV_16BF || depth0==CV_32F || depth0==CV_64F;
-        return getDivFunc(depth0, rdepth, !isflt);
+        return getDivFunc(depth0, rdepth, (depth2 >= 0) ? (depth2 != 0) : !isflt);
     }
 
     // OP_MIN / OP_MAX: T x T -> T.
