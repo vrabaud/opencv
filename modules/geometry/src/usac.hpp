@@ -1145,6 +1145,20 @@ public:
 
     int getIndependentInliers (const Mat &model_, const std::vector<int> &sample,
                                std::vector<int> &inliers, const int num_inliers_);
+    UniversalRANSAC() = default;
+    template <int StaticProblem, bool AllowFlann>
+    void initTyped(Ptr<Model> &params_, cv::InputArray points1, cv::InputArray points2,
+                   cv::InputArray K1_, cv::InputArray K2_, cv::InputArray dist_coeff1, cv::InputArray dist_coeff2);
+    template <int StaticProblem, bool AllowFlann>
+    void initializeTyped(int state, Ptr<MinimalSolver> &min_solver, Ptr<NonMinimalSolver> &non_min_solver,
+                         Ptr<Error> &error, Ptr<Estimator> &estimator, Ptr<Degeneracy> &degeneracy, Ptr<Quality> &quality,
+                         Ptr<ModelVerifier> &verifier, Ptr<LocalOptimization> &lo, Ptr<Termination> &termination,
+                         Ptr<Sampler> &sampler, Ptr<RandomGenerator> &lo_sampler, Ptr<WeightFunction> &weight_fnc, bool parallel_call);
+    template <int StaticProblem>
+    int getIndependentInliersTyped(const Mat &model_, const std::vector<int> &sample,
+                                   std::vector<int> &inliers, const int num_inliers_);
+    template <int StaticProblem, bool AllowFlann>
+    bool runTyped(Ptr<RansacOutput> &ransac_output);
     bool run(Ptr<RansacOutput> &ransac_output);
     Ptr<Quality> getQuality() const;
     int getPointsSize() const;

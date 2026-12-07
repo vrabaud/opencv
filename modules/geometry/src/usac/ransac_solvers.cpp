@@ -155,14 +155,29 @@ Ptr<SimpleUsacConfig> SimpleUsacConfig::create(EstimationMethod est_method) {
     return makePtr<SimpleUsacConfigImpl>(est_method);
 }
 
-UniversalRANSAC::UniversalRANSAC (Ptr<Model> &params_, cv::InputArray points1, cv::InputArray points2,
-        cv::InputArray K1_, cv::InputArray K2_, cv::InputArray dist_coeff1, cv::InputArray dist_coeff2) : params(params_) {
+template <int StaticProblem, bool AllowFlann>
+void UniversalRANSAC::initTyped(Ptr<Model> &params_, cv::InputArray points1, cv::InputArray points2,
+        cv::InputArray K1_, cv::InputArray K2_, cv::InputArray dist_coeff1, cv::InputArray dist_coeff2) {
+    params = params_;
     _state = params->getRandomGeneratorState();
     threshold = params->getThreshold();
     max_thr = std::max(threshold, params->getMaximumThreshold());
     parallel = params->isParallel();
     Mat undist_points1, undist_points2;
-    if (params->isPnP()) {
+    if constexpr (StaticProblem == 0 || StaticProblem == 4) {
+        CV_UNUSED(K1_); CV_UNUSED(K2_); CV_UNUSED(dist_coeff1); CV_UNUSED(dist_coeff2);
+        CV_UNUSED(undist_points1); CV_UNUSED(undist_points2);
+        points_size = mergePoints(points1, points2, points, false);
+    } else if constexpr (StaticProblem == 1) {
+        CV_UNUSED(dist_coeff1); CV_UNUSED(dist_coeff2); CV_UNUSED(undist_points1); CV_UNUSED(undist_points2);
+        points_size = mergePoints(points1, points2, points, false);
+        if (! K1_.empty() && ! K2_.empty()) {
+            K1 = K1_.getMat(); K1.convertTo(K1, CV_64F);
+            K2 = K2_.getMat(); K2.convertTo(K2, CV_64F);
+            Utils::calibratePoints(K1, K2, points, calib_points);
+        }
+    } else {
+    if ((StaticProblem == 3) || (StaticProblem < 0 && params->isPnP())) {
         if (! K1_.empty()) {
             K1 = K1_.getMat().clone(); K1.convertTo(K1, CV_64F);
             if (! dist_coeff1.empty()) {
@@ -175,11 +190,11 @@ UniversalRANSAC::UniversalRANSAC (Ptr<Model> &params_, cv::InputArray points1, c
                 Utils::calibrateAndNormalizePointsPnP(K1, points, calib_points);
             }
         } else points_size = mergePoints(points1, points2, points, true);
-    } else if (params->getEstimator() == EstimationMethod::PLANE || params->getEstimator() == EstimationMethod::SPHERE) {
+    } else if (StaticProblem < 0 && (params->getEstimator() == EstimationMethod::PLANE || params->getEstimator() == EstimationMethod::SPHERE)) {
         points = points1.getMat();
         points_size = points.rows * points.cols / 3;
     } else {
-        if (params->isEssential()) {
+        if ((StaticProblem == 2) || (StaticProblem < 0 && params->isEssential())) {
             CV_CheckEQ((int)(!K1_.empty() && !K2_.empty()), 1, "Intrinsic matrix must not be empty!");
             K1 = K1_.getMat(); K1.convertTo(K1, CV_64F);
             K2 = K2_.getMat(); K2.convertTo(K2, CV_64F);
@@ -205,15 +220,18 @@ UniversalRANSAC::UniversalRANSAC (Ptr<Model> &params_, cv::InputArray points1, c
             }
         }
     }
+    }
 
     if (params->getSampler() == SamplingMethod::SAMPLING_NAPSAC || params->getLO() == LocalOptimMethod::LOCAL_OPTIM_GC) {
         if (params->getNeighborsSearch() == NeighborSearchMethod::NEIGH_GRID) {
             graph = GridNeighborhoodGraph::create(points, points_size,
                     params->getCellSize(), params->getCellSize(), params->getCellSize(), params->getCellSize(), 10);
-        } else if (params->getNeighborsSearch() == NeighborSearchMethod::NEIGH_FLANN_KNN) {
-            graph = FlannNeighborhoodGraph::create(points, points_size,params->getKNN(), false, 5, 1);
-        } else if (params->getNeighborsSearch() == NeighborSearchMethod::NEIGH_FLANN_RADIUS) {
-            graph = RadiusSearchNeighborhoodGraph::create(points, points_size, params->getGraphRadius(), 5, 1);
+        } else if constexpr (AllowFlann) {
+            if (params->getNeighborsSearch() == NeighborSearchMethod::NEIGH_FLANN_KNN)
+                graph = FlannNeighborhoodGraph::create(points, points_size,params->getKNN(), false, 5, 1);
+            else if (params->getNeighborsSearch() == NeighborSearchMethod::NEIGH_FLANN_RADIUS)
+                graph = RadiusSearchNeighborhoodGraph::create(points, points_size, params->getGraphRadius(), 5, 1);
+            else CV_Error(cv::Error::StsNotImplemented, "Graph type is not implemented!");
         } else CV_Error(cv::Error::StsNotImplemented, "Graph type is not implemented!");
     }
 
@@ -255,7 +273,7 @@ UniversalRANSAC::UniversalRANSAC (Ptr<Model> &params_, cv::InputArray points1, c
     // threshold squared as well
     threshold *= threshold;
 
-    if ((params->isHomography() || (params->isFundamental() && (K1.empty() || K2.empty() || !params->isLarssonOptimization())) ||
+    if constexpr (StaticProblem < 0 || StaticProblem == 0 || StaticProblem == 1 || StaticProblem == 4) if ((params->isHomography() || (params->isFundamental() && (K1.empty() || K2.empty() || !params->isLarssonOptimization())) ||
          params->getEstimator() == EstimationMethod::AFFINE) && (params->getLO() != LOCAL_OPTIM_NULL || params->getFinalPolisher() == COV_POLISHER)) {
         const auto normTr = NormTransform::create(points);
         std::vector<int> sample (points_size);
@@ -265,7 +283,7 @@ UniversalRANSAC::UniversalRANSAC (Ptr<Model> &params_, cv::InputArray points1, c
 
     if (params->getScore() == SCORE_METHOD_MAGSAC || params->getLO() == LOCAL_OPTIM_SIGMA || params->getFinalPolisher() == MAGSAC)
         _gamma_generator = GammaValues::create(params->getDegreesOfFreedom()); // is thread safe
-    initialize (_state, _min_solver, _lo_solver, _error, _estimator, _degeneracy, _quality,
+    initializeTyped<StaticProblem, AllowFlann>(_state, _min_solver, _lo_solver, _error, _estimator, _degeneracy, _quality,
             _model_verifier, _local_optimization, _termination, _sampler, _lo_sampler, _weight_fnc, false/*parallel*/);
     if (params->getFinalPolisher() != NONE_POLISHER) {
         polisher = NonMinimalPolisher::create(_quality, _fo_solver,
@@ -273,7 +291,13 @@ UniversalRANSAC::UniversalRANSAC (Ptr<Model> &params_, cv::InputArray points1, c
     }
 }
 
-void UniversalRANSAC::initialize (int state, Ptr<MinimalSolver> &min_solver, Ptr<NonMinimalSolver> &non_min_solver,
+UniversalRANSAC::UniversalRANSAC(Ptr<Model> &params_, cv::InputArray points1, cv::InputArray points2,
+        cv::InputArray K1_, cv::InputArray K2_, cv::InputArray dist_coeff1, cv::InputArray dist_coeff2) {
+    initTyped<-1, true>(params_, points1, points2, K1_, K2_, dist_coeff1, dist_coeff2);
+}
+
+template <int StaticProblem, bool AllowFlann>
+void UniversalRANSAC::initializeTyped(int state, Ptr<MinimalSolver> &min_solver, Ptr<NonMinimalSolver> &non_min_solver,
         Ptr<Error> &error, Ptr<Estimator> &estimator, Ptr<Degeneracy> &degeneracy, Ptr<Quality> &quality,
         Ptr<ModelVerifier> &verifier, Ptr<LocalOptimization> &lo, Ptr<Termination> &termination,
         Ptr<Sampler> &sampler, Ptr<RandomGenerator> &lo_sampler, Ptr<WeightFunction> &weight_fnc, bool parallel_call) {
@@ -291,22 +315,31 @@ void UniversalRANSAC::initialize (int state, Ptr<MinimalSolver> &min_solver, Ptr
 
     switch (params->getError()) {
         case ErrorMetric::SYMM_REPR_ERR:
-            error = ReprojectionErrorSymmetric::create(points); break;
+            if constexpr (StaticProblem < 0 || StaticProblem == 0) { error = ReprojectionErrorSymmetric::create(points); break; }
+            else CV_Error(cv::Error::StsNotImplemented, "");
         case ErrorMetric::FORW_REPR_ERR:
-            if (params->getEstimator() == EstimationMethod::AFFINE)
-                error = ReprojectionErrorAffine::create(points);
-            else error = ReprojectionErrorForward::create(points);
-            break;
+            if constexpr (StaticProblem == 4) { error = ReprojectionErrorAffine::create(points); break; }
+            else if constexpr (StaticProblem == 0) { error = ReprojectionErrorForward::create(points); break; }
+            else if constexpr (StaticProblem < 0) {
+                if (params->getEstimator() == EstimationMethod::AFFINE) error = ReprojectionErrorAffine::create(points);
+                else error = ReprojectionErrorForward::create(points);
+                break;
+            } else CV_Error(cv::Error::StsNotImplemented, "");
         case ErrorMetric::SAMPSON_ERR:
-            error = SampsonError::create(points); break;
+            if constexpr (StaticProblem < 0 || StaticProblem == 1 || StaticProblem == 2) { error = SampsonError::create(points); break; }
+            else CV_Error(cv::Error::StsNotImplemented, "");
         case ErrorMetric::SGD_ERR:
-            error = SymmetricGeometricDistance::create(points); break;
+            if constexpr (StaticProblem < 0 || StaticProblem == 1 || StaticProblem == 2) { error = SymmetricGeometricDistance::create(points); break; }
+            else CV_Error(cv::Error::StsNotImplemented, "");
         case ErrorMetric::RERPOJ:
-            error = ReprojectionErrorPmatrix::create(points); break;
+            if constexpr (StaticProblem < 0 || StaticProblem == 3) { error = ReprojectionErrorPmatrix::create(points); break; }
+            else CV_Error(cv::Error::StsNotImplemented, "");
         case ErrorMetric::POINT_TO_PLANE:
-            error = PlaneModelError::create(points); break;
+            if constexpr (StaticProblem < 0) { error = PlaneModelError::create(points); break; }
+            else CV_Error(cv::Error::StsNotImplemented, "");
         case ErrorMetric::POINT_TO_SPHERE:
-            error = SphereModelError::create(points); break;
+            if constexpr (StaticProblem < 0) { error = SphereModelError::create(points); break; }
+            else CV_Error(cv::Error::StsNotImplemented, "");
         default: CV_Error(cv::Error::StsNotImplemented , "Error metric is not implemented!");
     }
 
@@ -326,6 +359,7 @@ void UniversalRANSAC::initialize (int state, Ptr<MinimalSolver> &min_solver, Ptr
     }
 
     const auto is_ge_solver = params->getRansacSolver() == GEM_SOLVER;
+    if constexpr (StaticProblem < 0 || StaticProblem == 0) {
     if (params->isHomography()) {
         degeneracy = HomographyDegeneracy::create(points);
         min_solver = HomographyMinimalSolver4pts::create(points, is_ge_solver);
@@ -336,7 +370,8 @@ void UniversalRANSAC::initialize (int state, Ptr<MinimalSolver> &min_solver, Ptr
                 _fo_solver = CovarianceHomographySolver::create(norm_points, T1, T2);
             else _fo_solver = HomographyNonMinimalSolver::create(points);
         }
-    } else if (params->isFundamental()) {
+    } } if constexpr (StaticProblem < 0 || StaticProblem == 1) {
+    if (params->isFundamental()) {
         if (K1.empty() || K2.empty()) {
             degeneracy = FundamentalDegeneracy::create(state++, quality, points, min_sample_size,
                params->getPlaneAndParallaxIters(), std::max(threshold, 8.) /*sqr homogr thr*/, inner_inlier_thr_sqr, K1, K2);
@@ -360,7 +395,8 @@ void UniversalRANSAC::initialize (int state, Ptr<MinimalSolver> &min_solver, Ptr
                  _fo_solver = CovarianceEpipolarSolver::create(norm_points, T1, T2);
             else _fo_solver = EpipolarNonMinimalSolver::create(points, true);
         }
-    } else if (params->isEssential()) {
+    } } if constexpr (StaticProblem < 0 || StaticProblem == 2) {
+    if (params->isEssential()) {
         if (params->getEstimator() == EstimationMethod::ESSENTIAL) {
             min_solver = EssentialMinimalSolver5pts::create(points, !is_ge_solver, true/*Nister*/);
             degeneracy = EssentialDegeneracy::create(points, min_sample_size);
@@ -369,7 +405,8 @@ void UniversalRANSAC::initialize (int state, Ptr<MinimalSolver> &min_solver, Ptr
         estimator = EssentialEstimator::create(min_solver, non_min_solver, degeneracy);
         if (!parallel_call && params->getFinalPolisher() != NONE_POLISHER)
             _fo_solver = LarssonOptimizer::create(calib_points, K1, K2, params->getLevMarqIters(), false/*E*/);
-    } else if (params->isPnP()) {
+    } } if constexpr (StaticProblem < 0 || StaticProblem == 3) {
+    if (params->isPnP()) {
         degeneracy = makePtr<Degeneracy>();
         if (min_sample_size == 3) {
             min_solver = P3PSolver::create(points, calib_points, K1);
@@ -382,7 +419,8 @@ void UniversalRANSAC::initialize (int state, Ptr<MinimalSolver> &min_solver, Ptr
         }
         estimator = PnPEstimator::create(min_solver, non_min_solver);
         if (!parallel_call && params->getFinalPolisher() != NONE_POLISHER) _fo_solver = non_min_solver;
-    } else if (params->getEstimator() == EstimationMethod::AFFINE) {
+    } } if constexpr (StaticProblem < 0 || StaticProblem == 4) {
+    if (params->getEstimator() == EstimationMethod::AFFINE) {
         degeneracy = makePtr<Degeneracy>();
         min_solver = AffineMinimalSolver::create(points);
         non_min_solver = AffineNonMinimalSolver::create(points, cv::noArray(), cv::noArray());
@@ -392,7 +430,8 @@ void UniversalRANSAC::initialize (int state, Ptr<MinimalSolver> &min_solver, Ptr
                 _fo_solver = CovarianceAffineSolver::create(points);
             else _fo_solver = non_min_solver;
         }
-    } else if (params->getEstimator() == EstimationMethod::PLANE || params->getEstimator() == EstimationMethod::SPHERE) {
+    } } if constexpr (StaticProblem < 0) {
+    if (params->getEstimator() == EstimationMethod::PLANE || params->getEstimator() == EstimationMethod::SPHERE) {
         degeneracy = makePtr<Degeneracy>();
         using ModelConstraintFunction = std::function<bool(const std::vector<double> &/*model_coefficients*/)>;
         ModelConstraintFunction custom_model_constraints;
@@ -416,6 +455,7 @@ void UniversalRANSAC::initialize (int state, Ptr<MinimalSolver> &min_solver, Ptr
         }
         estimator = PointCloudModelEstimator::create(min_solver, non_min_solver, constraint_func);
     } else CV_Error(cv::Error::StsNotImplemented, "Estimator not implemented!");
+    }
 
     switch (params->getSampler()) {
         case SamplingMethod::SAMPLING_UNIFORM:
@@ -487,6 +527,14 @@ void UniversalRANSAC::initialize (int state, Ptr<MinimalSolver> &min_solver, Ptr
     }
 }
 
+void UniversalRANSAC::initialize(int state, Ptr<MinimalSolver> &min_solver, Ptr<NonMinimalSolver> &non_min_solver,
+        Ptr<Error> &error, Ptr<Estimator> &estimator, Ptr<Degeneracy> &degeneracy, Ptr<Quality> &quality,
+        Ptr<ModelVerifier> &verifier, Ptr<LocalOptimization> &lo, Ptr<Termination> &termination,
+        Ptr<Sampler> &sampler, Ptr<RandomGenerator> &lo_sampler, Ptr<WeightFunction> &weight_fnc, bool parallel_call) {
+    initializeTyped<-1, true>(state, min_solver, non_min_solver, error, estimator, degeneracy, quality,
+                              verifier, lo, termination, sampler, lo_sampler, weight_fnc, parallel_call);
+}
+
 UniversalRANSAC::UniversalRANSAC (const Ptr<const UsacConfig> &config_, int points_size_,
         Ptr<Estimator> &estimator_, const Ptr<Quality> &quality_,
         const Ptr<Sampler> &sampler_, const Ptr<Termination> &termination_criteria_,
@@ -510,21 +558,21 @@ UniversalRANSAC::UniversalRANSAC (const Ptr<const UsacConfig> &config_, int poin
             CV_Error(cv::Error::StsNotImplemented, "Parallel version is available only if initialized via different constructor!");
 }
 
-int UniversalRANSAC::getIndependentInliers (const Mat &model_, const std::vector<int> &sample,
+template <int StaticProblem>
+int UniversalRANSAC::getIndependentInliersTyped(const Mat &model_, const std::vector<int> &sample,
                            std::vector<int> &inliers, const int num_inliers_) {
-    bool is_F = params->isFundamental();
+    bool is_F = (StaticProblem == 1 || StaticProblem == 2) ? true : (StaticProblem >= 0 ? false : params->isFundamental());
     Mat model = model_;
-    int sample_size = 0;
-    if (is_F) sample_size = 7;
-    else if (params->isHomography()) sample_size = 4;
-    else if (params->isEssential()) {
-        is_F = true;
-        // convert E to F
+    int sample_size = (StaticProblem == 0) ? 4 : (StaticProblem == 1) ? 7 : (StaticProblem == 2) ? 5 : (StaticProblem == 3 || StaticProblem == 4) ? 3 : 0;
+    if constexpr (StaticProblem == 2) {
         model = Mat(Matx33d(K2).inv().t() * Matx33d(model) * Matx33d(K1).inv());
-        sample_size = 5;
-    } else if (params->isPnP() || params->getEstimator() == EstimationMethod::AFFINE) sample_size = 3;
-    else
-        CV_Error(cv::Error::StsNotImplemented, "Method for independent inliers is not implemented for this problem");
+    } else if constexpr (StaticProblem < 0) {
+        if (is_F) sample_size = 7;
+        else if (params->isHomography()) sample_size = 4;
+        else if (params->isEssential()) { is_F = true; model = Mat(Matx33d(K2).inv().t() * Matx33d(model) * Matx33d(K1).inv()); sample_size = 5; }
+        else if (params->isPnP() || params->getEstimator() == EstimationMethod::AFFINE) sample_size = 3;
+        else CV_Error(cv::Error::StsNotImplemented, "Method for independent inliers is not implemented for this problem");
+    }
     if (num_inliers_ <= sample_size) return 0; // minimal sample size generates model
     model.convertTo(model, CV_32F);
     int num_inliers = num_inliers_, num_pts_near_ep = 0,
@@ -536,7 +584,7 @@ int UniversalRANSAC::getIndependentInliers (const Mat &model_, const std::vector
     const auto * const m = (float *) model.data;
     Vec3f ep1;
     bool do_or_test = false, ep1_inf = false, ep2_inf = false;
-    if (is_F) { // compute epipole and sign of the first point for orientation test
+    if constexpr (StaticProblem < 0 || StaticProblem == 1 || StaticProblem == 2) if (is_F) {
         model *= (1/norm(model));
         ep1 = Utils::getRightEpipole(model);
         const Vec3f ep2 = Utils::getLeftEpipole(model);
@@ -651,7 +699,7 @@ int UniversalRANSAC::getIndependentInliers (const Mat &model_, const std::vector
             }
         }
     };
-    if (params->isPnP()) {
+    if ((StaticProblem == 3) || (StaticProblem < 0 && params->isPnP())) {
         for (int i = 0; i < max_verify; i++) {
             const int inl_idx = 5*inliers[i];
             const auto x = pts[inl_idx], y = pts[inl_idx+1], X = pts[inl_idx+2], Y = pts[inl_idx+3], Z = pts[inl_idx+4];
@@ -678,6 +726,11 @@ int UniversalRANSAC::getIndependentInliers (const Mat &model_, const std::vector
     }
     return num_non_random_inliers;
 }
+int UniversalRANSAC::getIndependentInliers(const Mat &model_, const std::vector<int> &sample,
+        std::vector<int> &inliers, const int num_inliers_) {
+    return getIndependentInliersTyped<-1>(model_, sample, inliers, num_inliers_);
+}
+
 Ptr<Quality> UniversalRANSAC::getQuality() const {
     return _quality;
 }
@@ -688,11 +741,12 @@ const Mat &UniversalRANSAC::getK1() const {
     return K1;
 }
 
-bool UniversalRANSAC::run(Ptr<RansacOutput> &ransac_output) {
+template <int StaticProblem, bool AllowFlann>
+bool UniversalRANSAC::runTyped(Ptr<RansacOutput> &ransac_output) {
     if (points_size < params->getSampleSize())
         return false;
     const bool LO = params->getLO() != LocalOptimMethod::LOCAL_OPTIM_NULL,
-        IS_FUNDAMENTAL = params->isFundamental(), IS_NON_RAND_TEST = params->isNonRandomnessTest();
+        IS_FUNDAMENTAL = (StaticProblem == 1) ? true : (StaticProblem >= 0 ? false : params->isFundamental()), IS_NON_RAND_TEST = params->isNonRandomnessTest();
     const int MAX_MODELS_ADAPT = 21, MAX_ITERS_ADAPT = MAX_MODELS_ADAPT/*assume at least 1 model from 1 sample*/,
         sample_size = params->getSampleSize();
     const double IOU_SIMILARITY_THR = 0.80;
@@ -863,7 +917,7 @@ bool UniversalRANSAC::run(Ptr<RansacOutput> &ransac_output) {
             Ptr<MinimalSolver> min_solver;
             Ptr<NonMinimalSolver> non_min_solver;
             Ptr<WeightFunction> weight_fnc;
-            initialize (thread_state, min_solver, non_min_solver, error, estimator, degeneracy, quality,
+            initializeTyped<StaticProblem, AllowFlann>(thread_state, min_solver, non_min_solver, error, estimator, degeneracy, quality,
                     model_verifier, local_optimization, termination, sampler, lo_sampler, weight_fnc, true);
             bool is_last_from_LO_thread = false;
             Mat best_model_thread, non_degenerate_model, lo_model, best_not_LO_thread;
@@ -1050,7 +1104,7 @@ bool UniversalRANSAC::run(Ptr<RansacOutput> &ransac_output) {
         ransac_output = RansacOutput::create(best_model, std::vector<bool>(), best_score.inlier_number, final_iters, ModelConfidence::RANDOM, std::vector<float>());
         return false;
     }
-    if (last_model_from_LO && IS_FUNDAMENTAL && K1.empty() && K2.empty()) {
+    if constexpr (StaticProblem < 0 || StaticProblem == 1) if (last_model_from_LO && IS_FUNDAMENTAL && K1.empty() && K2.empty()) {
         Score new_score; Mat new_model;
         const double INL_THR = 0.80;
         if (parallel)
@@ -1095,14 +1149,14 @@ bool UniversalRANSAC::run(Ptr<RansacOutput> &ransac_output) {
     ModelConfidence model_conf = ModelConfidence::UNKNOWN;
     if (IS_NON_RAND_TEST) {
         std::vector<int> temp_inliers(points_size);
-        const int non_random_inls_best_model = getIndependentInliers(best_model, best_sample, temp_inliers,
+        const int non_random_inls_best_model = getIndependentInliersTyped<StaticProblem>(best_model, best_sample, temp_inliers,
                      _quality->getInliers(best_model, temp_inliers));
         // quick test on lambda from all inliers (= upper bound of independent inliers)
         // if model with independent inliers is not random for Poisson with all inliers then it is not random using independent inliers too
         if (std::pow(Utils::getPoissonCDF(lambda_non_random_all_inliers, non_random_inls_best_model), num_total_tested_models) < 0.9999) {
             std::vector<int> inliers_list(models_for_random_test.size());
             for (int m = 0; m < (int)models_for_random_test.size(); m++)
-                inliers_list[m] = getIndependentInliers(models_for_random_test[m], samples_for_random_test[m],
+                inliers_list[m] = getIndependentInliersTyped<StaticProblem>(models_for_random_test[m], samples_for_random_test[m],
                     temp_inliers, _quality->getInliers(models_for_random_test[m], temp_inliers));
             int min_non_rand_inliers;
             const double lambda = getLambda(inliers_list, 1.644, points_size, sample_size, true, min_non_rand_inliers);
@@ -1112,6 +1166,10 @@ bool UniversalRANSAC::run(Ptr<RansacOutput> &ransac_output) {
     }
     ransac_output = RansacOutput::create(best_model, inliers_mask, best_score.inlier_number, final_iters, model_conf, residuals);
     return true;
+}
+
+bool UniversalRANSAC::run(Ptr<RansacOutput> &ransac_output) {
+    return runTyped<-1, true>(ransac_output);
 }
 
 /*
@@ -1223,12 +1281,17 @@ void setParameters (int flag, Ptr<Model> &params, EstimationMethod estimator, do
     params->maskRequired(mask_needed);
 }
 
+template <int StaticProblem, bool AllowFlann>
+static bool run_T(Ptr<Model> &params, InputArray points1, InputArray points2,
+                  Ptr<RansacOutput> &ransac_output, InputArray K1_, InputArray K2_,
+                  InputArray dist_coeff1, InputArray dist_coeff2);
+
 Mat findHomography (InputArray srcPoints, InputArray dstPoints, int method, double thr,
         OutputArray mask, const int max_iters, const double confidence) {
     Ptr<Model> params;
     setParameters(method, params, EstimationMethod::HOMOGRAPHY, thr, max_iters, confidence, mask.needed());
     Ptr<RansacOutput> ransac_output;
-    if (run(params, srcPoints, dstPoints,
+    if (run_T<0, false>(params, srcPoints, dstPoints,
             ransac_output, noArray(), noArray(), noArray(), noArray())) {
         saveMask(mask, ransac_output->getInliersMask());
         return ransac_output->getModel() / ransac_output->getModel().at<double>(2,2);
@@ -1245,7 +1308,7 @@ Mat findFundamentalMat( InputArray points1, InputArray points2, int method, doub
     Ptr<Model> params;
     setParameters(method, params, EstimationMethod::FUNDAMENTAL, thr, max_iters, confidence, mask.needed());
     Ptr<RansacOutput> ransac_output;
-    if (run(params, points1, points2,
+    if (run_T<1, false>(params, points1, points2,
             ransac_output, noArray(), noArray(), noArray(), noArray())) {
         saveMask(mask, ransac_output->getInliersMask());
         return ransac_output->getModel();
@@ -1262,7 +1325,7 @@ Mat findEssentialMat (InputArray points1, InputArray points2, InputArray cameraM
     Ptr<Model> params;
     setParameters(method, params, EstimationMethod::ESSENTIAL, thr, maxIters, prob, mask.needed());
     Ptr<RansacOutput> ransac_output;
-    if (run(params, points1, points2,
+    if (run_T<2, false>(params, points1, points2,
             ransac_output, cameraMatrix1, cameraMatrix1, noArray(), noArray())) {
         saveMask(mask, ransac_output->getInliersMask());
         return ransac_output->getModel();
@@ -1282,7 +1345,7 @@ bool solvePnPRansac( InputArray objectPoints, InputArray imagePoints,
     setParameters(method, params, cameraMatrix.empty() ? EstimationMethod ::P6P : EstimationMethod ::P3P,
             thr, max_iters, conf, inliers.needed());
     Ptr<RansacOutput> ransac_output;
-    if (run(params, imagePoints, objectPoints,
+    if (run_T<3, true>(params, imagePoints, objectPoints,
             ransac_output, cameraMatrix, noArray(), distCoeffs, noArray())) {
         if (inliers.needed()) {
             const auto &inliers_mask = ransac_output->getInliersMask();
@@ -1305,7 +1368,7 @@ Mat estimateAffine2D(InputArray from, InputArray to, OutputArray mask, int metho
     Ptr<Model> params;
     setParameters(method, params, EstimationMethod::AFFINE, thr, max_iters, conf, mask.needed());
     Ptr<RansacOutput> ransac_output;
-    if (run(params, from, to,
+    if (run_T<4, false>(params, from, to,
             ransac_output, noArray(), noArray(), noArray(), noArray())) {
         saveMask(mask, ransac_output->getInliersMask());
         return ransac_output->getModel().rowRange(0,2);
@@ -1544,12 +1607,14 @@ void modelParamsToUsacConfig (Ptr<SimpleUsacConfig> &config, const Ptr<const Mod
     config->maskRequired(params->isMaskRequired());
 }
 
-bool run (Ptr<Model> &params, InputArray points1, InputArray points2,
-          Ptr<RansacOutput> &ransac_output, InputArray K1_, InputArray K2_,
-          InputArray dist_coeff1, InputArray dist_coeff2) {
-    UniversalRANSAC ransac (params, points1, points2, K1_, K2_, dist_coeff1, dist_coeff2);
-    if (ransac.run(ransac_output)) {
-        if (params->isPnP()) {
+template <int StaticProblem, bool AllowFlann>
+static bool run_T(Ptr<Model> &params, InputArray points1, InputArray points2,
+                  Ptr<RansacOutput> &ransac_output, InputArray K1_, InputArray K2_,
+                  InputArray dist_coeff1, InputArray dist_coeff2) {
+    UniversalRANSAC ransac;
+    ransac.initTyped<StaticProblem, AllowFlann>(params, points1, points2, K1_, K2_, dist_coeff1, dist_coeff2);
+    if (ransac.runTyped<StaticProblem, AllowFlann>(ransac_output)) {
+        if constexpr (StaticProblem < 0 || StaticProblem == 3) if (params->isPnP()) {
             // convert R to rodrigues and back and recalculate inliers which due to numerical
             // issues can differ
             Mat out, newP;
@@ -1577,5 +1642,11 @@ bool run (Ptr<Model> &params, InputArray points1, InputArray points2,
         return true;
     }
     return false;
+}
+
+bool run (Ptr<Model> &params, InputArray points1, InputArray points2,
+          Ptr<RansacOutput> &ransac_output, InputArray K1_, InputArray K2_,
+          InputArray dist_coeff1, InputArray dist_coeff2) {
+    return run_T<-1, true>(params, points1, points2, ransac_output, K1_, K2_, dist_coeff1, dist_coeff2);
 }
 }}
