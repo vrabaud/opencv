@@ -3504,26 +3504,199 @@ private:
     int *xofs, *yofs;
 };
 
+static constexpr ResizeFunc linear_tab[CV_DEPTH_MAX] =
+{
+    resizeGeneric_<
+        HResizeLinear<uchar, int, short,
+            INTER_RESIZE_COEF_SCALE,
+            HResizeLinearVec_8u32s>,
+        VResizeLinear<uchar, int, short,
+            FixedPtCast<int, uchar, INTER_RESIZE_COEF_BITS*2>,
+            VResizeLinearVec_32s8u> >,
+    0,
+    resizeGeneric_<
+        HResizeLinear<ushort, float, float, 1,
+            HResizeLinearVec_16u32f>,
+        VResizeLinear<ushort, float, float, Cast<float, ushort>,
+            VResizeLinearVec_32f16u> >,
+    resizeGeneric_<
+        HResizeLinear<short, float, float, 1,
+            HResizeLinearVec_16s32f>,
+        VResizeLinear<short, float, float, Cast<float, short>,
+            VResizeLinearVec_32f16s> >,
+    0,
+    resizeGeneric_<
+        HResizeLinear<float, float, float, 1,
+            HResizeLinearVec_32f>,
+        VResizeLinear<float, float, float, Cast<float, float>,
+            VResizeLinearVec_32f> >,
+    resizeGeneric_<
+        HResizeLinear<double, double, float, 1,
+            HResizeNoVec>,
+        VResizeLinear<double, double, float, Cast<double, double>,
+            VResizeNoVec> >,
+    0
+};
+
+static constexpr ResizeFunc cubic_tab[CV_DEPTH_MAX] =
+{
+    resizeGeneric_<
+        HResizeCubic<uchar, int, short>,
+        VResizeCubic<uchar, int, short,
+            FixedPtCast<int, uchar, INTER_RESIZE_COEF_BITS*2>,
+            VResizeCubicVec_32s8u> >,
+    0,
+    resizeGeneric_<
+        HResizeCubic<ushort, float, float>,
+        VResizeCubic<ushort, float, float, Cast<float, ushort>,
+        VResizeCubicVec_32f16u> >,
+    resizeGeneric_<
+        HResizeCubic<short, float, float>,
+        VResizeCubic<short, float, float, Cast<float, short>,
+        VResizeCubicVec_32f16s> >,
+    0,
+    resizeGeneric_<
+        HResizeCubic<float, float, float>,
+        VResizeCubic<float, float, float, Cast<float, float>,
+        VResizeCubicVec_32f> >,
+    resizeGeneric_<
+        HResizeCubic<double, double, float>,
+        VResizeCubic<double, double, float, Cast<double, double>,
+        VResizeNoVec> >,
+    0
+};
+
+static constexpr ResizeFunc lanczos4_tab[CV_DEPTH_MAX] =
+{
+    resizeGeneric_<HResizeLanczos4<uchar, int, short>,
+        VResizeLanczos4<uchar, int, short,
+        FixedPtCast<int, uchar, INTER_RESIZE_COEF_BITS*2>,
+        VResizeNoVec> >,
+    0,
+    resizeGeneric_<HResizeLanczos4<ushort, float, float>,
+        VResizeLanczos4<ushort, float, float, Cast<float, ushort>,
+        VResizeLanczos4Vec_32f16u> >,
+    resizeGeneric_<HResizeLanczos4<short, float, float>,
+        VResizeLanczos4<short, float, float, Cast<float, short>,
+        VResizeLanczos4Vec_32f16s> >,
+    0,
+    resizeGeneric_<HResizeLanczos4<float, float, float>,
+        VResizeLanczos4<float, float, float, Cast<float, float>,
+        VResizeLanczos4Vec_32f> >,
+    resizeGeneric_<HResizeLanczos4<double, double, float>,
+        VResizeLanczos4<double, double, float, Cast<double, double>,
+        VResizeNoVec> >,
+    0
+};
+
+static constexpr ResizeAreaFastFunc areafast_tab[CV_DEPTH_MAX] =
+{
+    resizeAreaFast_<uchar, int, ResizeAreaFastVec<uchar, ResizeAreaFastVec_SIMD_8u> >,
+    0,
+    resizeAreaFast_<ushort, float, ResizeAreaFastVec<ushort, ResizeAreaFastVec_SIMD_16u> >,
+    resizeAreaFast_<short, float, ResizeAreaFastVec<short, ResizeAreaFastVec_SIMD_16s> >,
+    0,
+    resizeAreaFast_<float, float, ResizeAreaFastVec_SIMD_32f>,
+    resizeAreaFast_<double, double, ResizeAreaFastNoVec<double, double> >,
+    0
+};
+
+static constexpr ResizeAreaFunc area_tab[CV_DEPTH_MAX] =
+{
+    resizeArea_<uchar, float>, 0, resizeArea_<ushort, float>,
+    resizeArea_<short, float>, 0, resizeArea_<float, float>,
+    resizeArea_<double, double>, 0
+};
+
+static constexpr LinearExactFactory linear_exact_tab[CV_DEPTH_MAX] =
+{
+    createLinearExactKernel<uchar>,
+    createLinearExactKernel<schar>,
+    createLinearExactKernel<ushort>,
+    createLinearExactKernel<short>,
+    createLinearExactKernel<int>,
+    0,
+    0,
+    0
+};
+
+static ResizeKernel* createNearestKernel_(KernelSlot& slot, int type, Size ssize, Size dsize,
+                                          double inv_scale_x, double inv_scale_y,
+                                          ResizeCoord coordMode, ResizeNearest nearestMode)
+{
+    return slot.emplace<NearestKernel>(type, ssize, dsize, inv_scale_x, inv_scale_y,
+                                       coordMode, nearestMode);
+}
+
+static ResizeKernel* createNearestExactKernel_(KernelSlot& slot, int type, Size ssize, Size dsize)
+{
+    return slot.emplace<NearestExactKernel>(type, ssize, dsize);
+}
+
+struct ResizeOps {
+    ResizeFunc (*getResize)(int interp, int depth);
+    ResizeAreaFastFunc (*getAreaFast)(int depth);
+    ResizeAreaFunc (*getArea)(int depth);
+    LinearExactFactory (*getLinearExact)(int depth);
+    ResizeKernel* (*createNearest)(KernelSlot&, int, Size, Size, double, double, ResizeCoord, ResizeNearest);
+    ResizeKernel* (*createNearestExact)(KernelSlot&, int, Size, Size);
+};
+
+template <typename Fn, const Fn (&Tab)[CV_DEPTH_MAX], int StaticD>
+static Fn getResizeTab1_(int depth) {
+    if constexpr (StaticD >= 0) { CV_UNUSED(depth); return Tab[StaticD]; }
+    else return Tab[depth];
+}
+template <const ResizeFunc (&Tab)[CV_DEPTH_MAX], int StaticD>
+static ResizeFunc getResizeTab2_(int, int depth) {
+    return getResizeTab1_<ResizeFunc, Tab, StaticD>(depth);
+}
+template <int StaticD>
+static ResizeFunc getDynResize_(int interp, int depth) {
+    if (interp == INTER_CUBIC) return getResizeTab1_<ResizeFunc, cubic_tab, StaticD>(depth);
+    if (interp == INTER_LANCZOS4) return getResizeTab1_<ResizeFunc, lanczos4_tab, StaticD>(depth);
+    if (interp == INTER_LINEAR || interp == INTER_AREA) return getResizeTab1_<ResizeFunc, linear_tab, StaticD>(depth);
+    return 0;
+}
+
+template <int StaticD, int StaticI>
+static constexpr ResizeOps makeResizeOps_() {
+    constexpr int kI = (StaticI == INTER_LINEAR_EXACT && (StaticD == CV_32F || StaticD == CV_64F))
+        ? int(INTER_LINEAR) : StaticI;
+    ResizeOps ops{};
+    if constexpr (kI == INTER_LINEAR || kI == INTER_AREA || (kI == INTER_LINEAR_EXACT && StaticD < 0))
+        ops.getResize = &getResizeTab2_<linear_tab, StaticD>;
+    else if constexpr (kI == INTER_CUBIC)
+        ops.getResize = &getResizeTab2_<cubic_tab, StaticD>;
+    else if constexpr (kI == INTER_LANCZOS4)
+        ops.getResize = &getResizeTab2_<lanczos4_tab, StaticD>;
+    else if constexpr (kI < 0)
+        ops.getResize = &getDynResize_<StaticD>;
+    if constexpr (kI < 0 || kI == INTER_LINEAR || kI == INTER_AREA || kI == INTER_LINEAR_EXACT)
+        ops.getAreaFast = &getResizeTab1_<ResizeAreaFastFunc, areafast_tab, StaticD>;
+    if constexpr (kI < 0 || kI == INTER_AREA)
+        ops.getArea = &getResizeTab1_<ResizeAreaFunc, area_tab, StaticD>;
+    if constexpr (kI < 0 || kI == INTER_LINEAR_EXACT)
+        ops.getLinearExact = &getResizeTab1_<LinearExactFactory, linear_exact_tab, StaticD>;
+    if constexpr (kI < 0 || kI == INTER_NEAREST)
+        ops.createNearest = &createNearestKernel_;
+    if constexpr (kI < 0 || kI == INTER_NEAREST_EXACT)
+        ops.createNearestExact = &createNearestExactKernel_;
+    return ops;
+}
+static constexpr ResizeOps kDynamicResizeOps = makeResizeOps_<-1, -1>();
+
 // INTER_AREA at an integer decimation factor on both axes.
 class AreaFastKernel CV_FINAL : public ResizeKernel
 {
 public:
-    AreaFastKernel(int _type, Size _ssize, size_t _srcStep, Size _dsize, int _iscale_x, int _iscale_y)
+    AreaFastKernel(int _type, Size _ssize, size_t _srcStep, Size _dsize, int _iscale_x, int _iscale_y,
+                   const ResizeOps& ops)
         : ResizeKernel(_type, _ssize, _dsize, (double)_iscale_x*_iscale_y),
           srcStep(_srcStep), iscale_x(_iscale_x), iscale_y(_iscale_y)
     {
-        static ResizeAreaFastFunc areafast_tab[CV_DEPTH_MAX] =
-        {
-            resizeAreaFast_<uchar, int, ResizeAreaFastVec<uchar, ResizeAreaFastVec_SIMD_8u> >,
-            0,
-            resizeAreaFast_<ushort, float, ResizeAreaFastVec<ushort, ResizeAreaFastVec_SIMD_16u> >,
-            resizeAreaFast_<short, float, ResizeAreaFastVec<short, ResizeAreaFastVec_SIMD_16s> >,
-            0,
-            resizeAreaFast_<float, float, ResizeAreaFastVec_SIMD_32f>,
-            resizeAreaFast_<double, double, ResizeAreaFastNoVec<double, double> >,
-            0
-        };
-        func = areafast_tab[CV_MAT_DEPTH(type)];
+        CV_Assert( ops.getAreaFast != nullptr );
+        func = ops.getAreaFast(CV_MAT_DEPTH(type));
         CV_Assert( func != 0 );
 
         const int cn = CV_MAT_CN(type), area = iscale_x*iscale_y;
@@ -3566,17 +3739,13 @@ private:
 class AreaKernel CV_FINAL : public ResizeKernel
 {
 public:
-    AreaKernel(int _type, Size _ssize, Size _dsize, double scale_x, double scale_y)
+    AreaKernel(int _type, Size _ssize, Size _dsize, double scale_x, double scale_y,
+               const ResizeOps& ops)
         : ResizeKernel(_type, _ssize, _dsize, std::max(scale_x, 1.)*std::max(scale_y, 1.))
     {
-        static ResizeAreaFunc area_tab[CV_DEPTH_MAX] =
-        {
-            resizeArea_<uchar, float>, 0, resizeArea_<ushort, float>,
-            resizeArea_<short, float>, 0, resizeArea_<float, float>,
-            resizeArea_<double, double>, 0
-        };
         const int cn = CV_MAT_CN(type);
-        func = area_tab[CV_MAT_DEPTH(type)];
+        CV_Assert( ops.getArea != nullptr );
+        func = ops.getArea(CV_MAT_DEPTH(type));
         CV_Assert( func != 0 );
 
         buf.allocate(((size_t)ssize.width + ssize.height)*2);
@@ -3628,7 +3797,8 @@ class SeparableKernel CV_FINAL : public ResizeKernel
 public:
     SeparableKernel(int _type, Size _ssize, Size _dsize, int interpolation,
                     double inv_scale_x, double inv_scale_y,
-                    const AxisMap& mapX, const AxisMap& mapY, float cubicA, bool excludeOutside);
+                    const AxisMap& mapX, const AxisMap& mapY, float cubicA, bool excludeOutside,
+                    const ResizeOps& ops);
 
 protected:
     void apply(const Mat& src, Mat& dst, const Range& rows) const CV_OVERRIDE
@@ -3647,95 +3817,11 @@ private:
 SeparableKernel::SeparableKernel(int _type, Size _ssize, Size _dsize, int interpolation,
                                  double inv_scale_x, double inv_scale_y,
                                  const AxisMap& mapX, const AxisMap& mapY,
-                                 float cubicA, bool excludeOutside)
+                                 float cubicA, bool excludeOutside,
+                                 const ResizeOps& ops)
     : ResizeKernel(_type, _ssize, _dsize, 2*separableTaps(interpolation)),
       func(0), xofs(0), yofs(0), alpha(0), beta(0), xmin(0), xmax(_dsize.width), ksize(0)
 {
-    static ResizeFunc linear_tab[CV_DEPTH_MAX] =
-    {
-        resizeGeneric_<
-            HResizeLinear<uchar, int, short,
-                INTER_RESIZE_COEF_SCALE,
-                HResizeLinearVec_8u32s>,
-            VResizeLinear<uchar, int, short,
-                FixedPtCast<int, uchar, INTER_RESIZE_COEF_BITS*2>,
-                VResizeLinearVec_32s8u> >,
-        0,
-        resizeGeneric_<
-            HResizeLinear<ushort, float, float, 1,
-                HResizeLinearVec_16u32f>,
-            VResizeLinear<ushort, float, float, Cast<float, ushort>,
-                VResizeLinearVec_32f16u> >,
-        resizeGeneric_<
-            HResizeLinear<short, float, float, 1,
-                HResizeLinearVec_16s32f>,
-            VResizeLinear<short, float, float, Cast<float, short>,
-                VResizeLinearVec_32f16s> >,
-        0,
-        resizeGeneric_<
-            HResizeLinear<float, float, float, 1,
-                HResizeLinearVec_32f>,
-            VResizeLinear<float, float, float, Cast<float, float>,
-                VResizeLinearVec_32f> >,
-        resizeGeneric_<
-            HResizeLinear<double, double, float, 1,
-                HResizeNoVec>,
-            VResizeLinear<double, double, float, Cast<double, double>,
-                VResizeNoVec> >,
-        0
-    };
-
-    static ResizeFunc cubic_tab[CV_DEPTH_MAX] =
-    {
-        resizeGeneric_<
-            HResizeCubic<uchar, int, short>,
-            VResizeCubic<uchar, int, short,
-                FixedPtCast<int, uchar, INTER_RESIZE_COEF_BITS*2>,
-                VResizeCubicVec_32s8u> >,
-        0,
-        resizeGeneric_<
-            HResizeCubic<ushort, float, float>,
-            VResizeCubic<ushort, float, float, Cast<float, ushort>,
-            VResizeCubicVec_32f16u> >,
-        resizeGeneric_<
-            HResizeCubic<short, float, float>,
-            VResizeCubic<short, float, float, Cast<float, short>,
-            VResizeCubicVec_32f16s> >,
-        0,
-        resizeGeneric_<
-            HResizeCubic<float, float, float>,
-            VResizeCubic<float, float, float, Cast<float, float>,
-            VResizeCubicVec_32f> >,
-        resizeGeneric_<
-            HResizeCubic<double, double, float>,
-            VResizeCubic<double, double, float, Cast<double, double>,
-            VResizeNoVec> >,
-        0
-    };
-
-    static ResizeFunc lanczos4_tab[CV_DEPTH_MAX] =
-    {
-        resizeGeneric_<HResizeLanczos4<uchar, int, short>,
-            VResizeLanczos4<uchar, int, short,
-            FixedPtCast<int, uchar, INTER_RESIZE_COEF_BITS*2>,
-            VResizeNoVec> >,
-        0,
-        resizeGeneric_<HResizeLanczos4<ushort, float, float>,
-            VResizeLanczos4<ushort, float, float, Cast<float, ushort>,
-            VResizeLanczos4Vec_32f16u> >,
-        resizeGeneric_<HResizeLanczos4<short, float, float>,
-            VResizeLanczos4<short, float, float, Cast<float, short>,
-            VResizeLanczos4Vec_32f16s> >,
-        0,
-        resizeGeneric_<HResizeLanczos4<float, float, float>,
-            VResizeLanczos4<float, float, float, Cast<float, float>,
-            VResizeLanczos4Vec_32f> >,
-        resizeGeneric_<HResizeLanczos4<double, double, float>,
-            VResizeLanczos4<double, double, float, Cast<double, double>,
-            VResizeNoVec> >,
-        0
-    };
-
     const int depth = CV_MAT_DEPTH(type), cn = CV_MAT_CN(type);
     const double scale_x = 1./inv_scale_x, scale_y = 1./inv_scale_y;
     int k, sx, sy, dx, dy;
@@ -3747,13 +3833,14 @@ SeparableKernel::SeparableKernel(int _type, Size _ssize, Size _dsize, int interp
     bool fixpt = depth == CV_8U;
     float fx, fy;
     if( interpolation == INTER_CUBIC )
-        ksize = 4, func = cubic_tab[depth];
+        ksize = 4;
     else if( interpolation == INTER_LANCZOS4 )
-        ksize = 8, func = lanczos4_tab[depth];
+        ksize = 8;
     else if( interpolation == INTER_LINEAR || interpolation == INTER_AREA )
-        ksize = 2, func = linear_tab[depth];
+        ksize = 2;
     else
         CV_Error( cv::Error::StsBadArg, "Unknown interpolation method" );
+    func = ops.getResize ? ops.getResize(interpolation, depth) : 0;
     int ksize2 = ksize/2;
     // With two taps, dropping the outside one and renormalising is edge replication, which the
     // kernels already do; only the wider kernels see a difference.
@@ -3878,7 +3965,7 @@ SeparableKernel::SeparableKernel(int _type, Size _ssize, Size _dsize, int interp
 // ResizeParams: coordMode, nearestMode, cubicCoeffA and excludeOutside all end up in the tables,
 // so every combination of them runs the same kernels at the same speed.
 ResizeKernel* createResizeKernel(KernelSlot& slot, int type, Size ssize, size_t srcStep, Size dsize,
-                                 const ResizeParams& params)
+                                 const ResizeParams& params, const ResizeOps& ops = kDynamicResizeOps)
 {
     const int depth = CV_MAT_DEPTH(type), cn = CV_MAT_CN(type);
     const bool classicCoord = params.coordMode == ResizeCoord::PIXEL_CENTER;
@@ -3908,29 +3995,25 @@ ResizeKernel* createResizeKernel(KernelSlot& slot, int type, Size ssize, size_t 
             interpolation = INTER_AREA;
         else
         {
-            static LinearExactFactory linear_exact_tab[CV_DEPTH_MAX] =
-            {
-                createLinearExactKernel<uchar>,
-                createLinearExactKernel<schar>,
-                createLinearExactKernel<ushort>,
-                createLinearExactKernel<short>,
-                createLinearExactKernel<int>,
-                0,
-                0,
-                0
-            };
-            LinearExactFactory create = linear_exact_tab[depth];
+            CV_Assert(ops.getLinearExact != nullptr);
+            LinearExactFactory create = ops.getLinearExact(depth);
             CV_Assert(create != 0);
             return create(slot, type, ssize, dsize, inv_scale_x, inv_scale_y);
         }
     }
 
     if (interpolation == INTER_NEAREST)
-        return slot.emplace<NearestKernel>(type, ssize, dsize, inv_scale_x, inv_scale_y,
-                                           params.coordMode, params.nearestMode);
+    {
+        CV_Assert(ops.createNearest != nullptr);
+        return ops.createNearest(slot, type, ssize, dsize, inv_scale_x, inv_scale_y,
+                                 params.coordMode, params.nearestMode);
+    }
 
     if (interpolation == INTER_NEAREST_EXACT)
-        return slot.emplace<NearestExactKernel>(type, ssize, dsize);
+    {
+        CV_Assert(ops.createNearestExact != nullptr);
+        return ops.createNearestExact(slot, type, ssize, dsize);
+    }
 
     // At an exact 2x decimation, linear interpolation between pixel centres averages 2x2 blocks,
     // which is what the INTER_AREA fast kernel does, as long as every block keeps a pixel inside the
@@ -3947,15 +4030,15 @@ ResizeKernel* createResizeKernel(KernelSlot& slot, int type, Size ssize, size_t 
     if (interpolation == INTER_AREA && scale_x >= 1 && scale_y >= 1)
     {
         if (is_area_fast)
-            return slot.emplace<AreaFastKernel>(type, ssize, srcStep, dsize, iscale_x, iscale_y);
-        return slot.emplace<AreaKernel>(type, ssize, dsize, scale_x, scale_y);
+            return slot.emplace<AreaFastKernel>(type, ssize, srcStep, dsize, iscale_x, iscale_y, ops);
+        return slot.emplace<AreaKernel>(type, ssize, dsize, scale_x, scale_y, ops);
     }
 
     // INTER_AREA keeps its own decimation geometry; every other kernel reads its coordinates here.
     return slot.emplace<SeparableKernel>(type, ssize, dsize, interpolation, inv_scale_x, inv_scale_y,
         makeAxisMap(params.coordMode, scale_x, ssize.width,  dsize.width),
         makeAxisMap(params.coordMode, scale_y, ssize.height, dsize.height),
-        params.cubicCoeffA, params.excludeOutside);
+        params.cubicCoeffA, params.excludeOutside, ops);
 }
 
 
@@ -4156,11 +4239,12 @@ struct BatchBuilder
 
 // One image: a batch of one, with its kernel on the stack rather than in the cache.
 void resizeOne(int type, const uchar* srcData, size_t srcStep, Size ssize,
-               uchar* dstData, size_t dstStep, Size dsize, const ResizeParams& params)
+               uchar* dstData, size_t dstStep, Size dsize, const ResizeParams& params,
+               const ResizeOps& ops = kDynamicResizeOps)
 {
     CV_DECL_ALIGNED(64) uchar storage[4096];
     KernelSlot slot(storage, sizeof(storage));
-    const ResizeKernel* kernel = createResizeKernel(slot, type, ssize, srcStep, dsize, params);
+    const ResizeKernel* kernel = createResizeKernel(slot, type, ssize, srcStep, dsize, params, ops);
 
     BatchBuilder batch(1);
     batch.add(kernel, srcData, srcStep, dstData, dstStep, dsize);
@@ -4257,50 +4341,11 @@ void resizeMatVectorBatch(std::vector<Mat>& srcs, const ResizeParams& params, Ou
 /** @brief Resizes a single 2D image. Classic parameters keep classic resize's OpenCL and HAL paths,
 its copy for an unchanged size and its handling of src == dst; anything else runs OpenCV's own kernels.
 */
-void resizeImage(InputArray _src, OutputArray _dst, const ResizeParams& params)
-{
-    const Size ssize = _src.size();
-    const Size dsize = resolveDstSize(ssize, params);
-    double inv_scale_x, inv_scale_y;
-    resolveScales(ssize, dsize, params, inv_scale_x, inv_scale_y);
-    const int interpolation = resolveInterpolation(params, _src.depth());
-    const bool classic = isClassicResize(params);
-
-    CV_OCL_RUN(classic && _src.dims() <= 2 && _dst.isUMat() && _src.cols() > 10 && _src.rows() > 10,
-               ocl_resize(_src, _dst, dsize, inv_scale_x, inv_scale_y, interpolation))
-
-    // Fake reference to source. Resolves issue 13577 in case of src == dst.
-    UMat srcUMat;
-    if (_src.isUMat())
-        srcUMat = _src.getUMat();
-
-    Mat src = _src.getMat();
-    _dst.create(dsize, src.type());
-    Mat dst = _dst.getMat();
-
-    if (classic)
-    {
-        if (dsize == ssize)
-            src.copyTo(dst);
-        else
-            hal::resize(src.type(), src.data, src.step, src.cols, src.rows, dst.data, dst.step,
-                        dst.cols, dst.rows, inv_scale_x, inv_scale_y, interpolation);
-        return;
-    }
-
-    if (sharesMemory(src, dst))
-        src = src.clone();
-    resizeOne(src.type(), src.data, src.step, ssize, dst.data, dst.step, dsize, params);
-}
-
-} // namespace
-
-namespace hal {
-
-void resize(int src_type,
-            const uchar * src_data, size_t src_step, int src_width, int src_height,
-            uchar * dst_data, size_t dst_step, int dst_width, int dst_height,
-            double inv_scale_x, double inv_scale_y, int interpolation)
+void halResizeImpl(int src_type,
+                   const uchar * src_data, size_t src_step, int src_width, int src_height,
+                   uchar * dst_data, size_t dst_step, int dst_width, int dst_height,
+                   double inv_scale_x, double inv_scale_y, int interpolation,
+                   const ResizeOps& ops)
 {
     CV_INSTRUMENT_REGION();
 
@@ -4323,9 +4368,69 @@ void resize(int src_type,
     const Size dsize = resolveDstSize(ssize, params);
     CV_Assert( !dsize.empty() );
 
-    resizeOne(src_type, src_data, src_step, ssize, dst_data, dst_step, dsize, params);
+    resizeOne(src_type, src_data, src_step, ssize, dst_data, dst_step, dsize, params, ops);
 }
 
+void resizeImage(InputArray _src, OutputArray _dst, const ResizeParams& params,
+                 const ResizeOps& ops = kDynamicResizeOps)
+{
+    const Size ssize = _src.size();
+    const Size dsize = resolveDstSize(ssize, params);
+    double inv_scale_x, inv_scale_y;
+    resolveScales(ssize, dsize, params, inv_scale_x, inv_scale_y);
+    const int interpolation = resolveInterpolation(params, _src.depth());
+    const bool classic = isClassicResize(params);
+
+    CV_OCL_RUN(classic && _src.dims() <= 2 && _dst.isUMat() && _src.cols() > 10 && _src.rows() > 10,
+               ocl_resize(_src, _dst, dsize, inv_scale_x, inv_scale_y, interpolation))
+
+    // Fake reference to source. Resolves issue 13577 in case of src == dst.
+    detail::UMatTempPin<> srcUMatPin(_src);
+
+    Mat src = _src.getMat();
+    _dst.create(dsize, src.type());
+    Mat dst = _dst.getMat();
+
+    if (classic)
+    {
+        if (dsize == ssize)
+            src.copyTo(dst);
+        else
+            halResizeImpl(src.type(), src.data, src.step, src.cols, src.rows, dst.data, dst.step,
+                          dst.cols, dst.rows, inv_scale_x, inv_scale_y, interpolation, ops);
+        return;
+    }
+
+    if (sharesMemory(src, dst))
+        src = src.clone();
+    resizeOne(src.type(), src.data, src.step, ssize, dst.data, dst.step, dsize, params, ops);
+}
+
+} // namespace
+
+namespace detail {
+static void resizeImpl(InputArray _src, OutputArray _dst, Size dsize,
+                       double inv_scale_x, double inv_scale_y, int interpolation,
+                       const ResizeOps& ops)
+{
+    CV_INSTRUMENT_REGION();
+    ResizeParams params(dsize, inv_scale_x, inv_scale_y, interpolation);
+    checkResizeParams(params);
+    resizeImage(_src, _dst, params, ops);
+}
+} // namespace detail
+
+namespace hal {
+
+void resize(int src_type,
+            const uchar * src_data, size_t src_step, int src_width, int src_height,
+            uchar * dst_data, size_t dst_step, int dst_width, int dst_height,
+            double inv_scale_x, double inv_scale_y, int interpolation)
+{
+    halResizeImpl(src_type, src_data, src_step, src_width, src_height,
+                  dst_data, dst_step, dst_width, dst_height,
+                  inv_scale_x, inv_scale_y, interpolation, kDynamicResizeOps);
+}
 
 } // cv::hal::
 
@@ -4338,6 +4443,11 @@ void cv::resize( InputArray _src, OutputArray _dst, Size dsize,
 {
     CV_INSTRUMENT_REGION();
 
+    if (!_src.isUMatVector() && !_src.isMatVector() && _src.dims() <= 2)
+    {
+        detail::resizeImpl(_src, _dst, dsize, inv_scale_x, inv_scale_y, interpolation, kDynamicResizeOps);
+        return;
+    }
     cv::resize(_src, _dst, ResizeParams(dsize, inv_scale_x, inv_scale_y, interpolation));
 }
 

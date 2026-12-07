@@ -101,13 +101,10 @@ ImgWarpFunc getImgWarpFunc(int type, int interpolation)
     return (ImgWarpFunc)nullptr;
 }
 
-static bool genericWarp(const Mat& src, const Mat& M_, const Mat& mapx, const Mat& mapy, Mat& dst,
-                        int interpolation, int borderType_, const Scalar& borderValue, bool relativeMap_)
+static bool genericWarpExec(const Mat& src, const Mat& M_, const Mat& mapx, const Mat& mapy, Mat& dst,
+                            ImgWarpFunc func, int borderType_, const Scalar& borderValue, bool relativeMap_)
 {
     constexpr int MAX_CHANNELS = 4;
-    int srctype = src.type();
-
-    ImgWarpFunc func = getImgWarpFunc(srctype, interpolation);
     if (!func) {
         return false; // not implemented;
     }
@@ -237,6 +234,12 @@ static bool genericWarp(const Mat& src, const Mat& M_, const Mat& mapx, const Ma
     });
 
     return true;
+}
+
+static bool runBicubicWarpDynamic_(const Mat& src, const Mat& M_, const Mat& mapx, const Mat& mapy, Mat& dst,
+                                   int borderType_, const Scalar& borderValue, bool relativeMap_) {
+    return genericWarpExec(src, M_, mapx, mapy, dst, getImgWarpFunc(src.type(), INTER_CUBIC),
+                           borderType_, borderValue, relativeMap_);
 }
 
 /************** interpolation formulas and tables ***************/
@@ -1548,10 +1551,166 @@ static bool ocl_remap(InputArray _src, OutputArray _dst, InputArray _map1, Input
 
 }
 
-void cv::remap( InputArray _src, OutputArray _dst,
-                InputArray _map1, InputArray _map2,
-                int interpolation, int borderType, const Scalar& borderValue,
-                AlgorithmHint hint )
+namespace cv::detail {
+struct WarpOps {
+    bool (*runBicubic)(const Mat&, const Mat&, const Mat&, const Mat&, Mat&, int, const Scalar&, bool);
+    bool (*remapNNFast)(const Mat&, Mat&, const Mat&, const Mat&, int, const Scalar&, bool);
+    RemapNNFunc (*getNN)(bool rel, int depth);
+    RemapFunc (*getInterp)(int interp, bool rel, int depth);
+    const void* (*initTab)(int interp, bool fixpt);
+};
+
+static constexpr RemapNNFunc nn_tab[2][CV_DEPTH_MAX] =
+{
+    {
+        remapNearest<uchar, false>, remapNearest<uchar, false>, remapNearest<ushort, false>, remapNearest<ushort, false>,
+        remapNearest<int, false>, remapNearest<int, false>, remapNearest<int64, false>,
+        remapNearest<ushort, false>, remapNearest<ushort, false>, remapNearest<uchar, false>,
+        remapNearest<int64, false>, remapNearest<int64, false>, remapNearest<int, false>,
+        remapNearest<uchar, false>, remapNearest<uchar, false>, 0
+    },
+    {
+        remapNearest<uchar, true>, remapNearest<uchar, true>, remapNearest<ushort, true>, remapNearest<ushort, true>,
+        remapNearest<int, true>, remapNearest<int, true>, remapNearest<int64, true>,
+        remapNearest<ushort, true>, remapNearest<ushort, true>, remapNearest<uchar, true>,
+        remapNearest<int64, true>, remapNearest<int64, true>, remapNearest<int, true>,
+        remapNearest<uchar, true>, remapNearest<uchar, true>, 0
+    }
+};
+
+static constexpr RemapFunc linear_tab[2][CV_DEPTH_MAX] =
+{
+    {
+        remapBilinear<FixedPtCast<int, uchar, INTER_REMAP_COEF_BITS>, RemapVec_8u<false>, short, false>, 0,
+        remapBilinear<Cast<float, ushort>, RemapNoVec<false>, float, false>,
+        remapBilinear<Cast<float, short>, RemapNoVec<false>, float, false>, 0,
+        remapBilinear<Cast<float, float>, RemapNoVec<false>, float, false>,
+        remapBilinear<Cast<double, double>, RemapNoVec<false>, float, false>, 0
+    },
+    {
+        remapBilinear<FixedPtCast<int, uchar, INTER_REMAP_COEF_BITS>, RemapVec_8u<true>, short, true>, 0,
+        remapBilinear<Cast<float, ushort>, RemapNoVec<true>, float, true>,
+        remapBilinear<Cast<float, short>, RemapNoVec<true>, float, true>, 0,
+        remapBilinear<Cast<float, float>, RemapNoVec<true>, float, true>,
+        remapBilinear<Cast<double, double>, RemapNoVec<true>, float, true>, 0
+    }
+};
+
+static constexpr RemapFunc lanczos4_tab[2][CV_DEPTH_MAX] =
+{
+    {
+        remapLanczos4<FixedPtCast<int, uchar, INTER_REMAP_COEF_BITS>, short, INTER_REMAP_COEF_SCALE, false>, 0,
+        remapLanczos4<Cast<float, ushort>, float, 1, false>,
+        remapLanczos4<Cast<float, short>, float, 1, false>, 0,
+        remapLanczos4<Cast<float, float>, float, 1, false>,
+        remapLanczos4<Cast<double, double>, float, 1, false>, 0
+    },
+    {
+        remapLanczos4<FixedPtCast<int, uchar, INTER_REMAP_COEF_BITS>, short, INTER_REMAP_COEF_SCALE, true>, 0,
+        remapLanczos4<Cast<float, ushort>, float, 1, true>,
+        remapLanczos4<Cast<float, short>, float, 1, true>, 0,
+        remapLanczos4<Cast<float, float>, float, 1, true>,
+        remapLanczos4<Cast<double, double>, float, 1, true>, 0
+    }
+};
+
+static constexpr bool isFastNNWarpType_(int t) {
+    return t == CV_8UC1 || t == CV_8UC3 || t == CV_8UC4 ||
+           t == CV_16UC1 || t == CV_16UC3 || t == CV_16UC4 ||
+           t == CV_32FC1 || t == CV_32FC3 || t == CV_32FC4;
+}
+
+template <int StaticSrcType>
+static bool runRemapNNFast_(const Mat& src, Mat& dst, const Mat& map1, const Mat& map2,
+                            int borderType, const Scalar& borderValue, bool hasRelativeFlag) {
+    const int src_type = (StaticSrcType >= 0) ? StaticSrcType : src.type();
+    if (!isFastNNWarpType_(src_type)) return false;
+    [&]() CV_LAMBDA_ALWAYS_INLINE {
+    const auto *src_data = src.ptr<const uchar>();
+    auto *dst_data = dst.ptr<uchar>();
+    size_t src_step = src.step, dst_step = dst.step,
+            map1_step = map1.step, map2_step = map2.step;
+    int src_rows = src.rows, src_cols = src.cols;
+    int dst_rows = dst.rows, dst_cols = dst.cols;
+    const float *map1_data = map1.ptr<const float>();
+    const float *map2_data = map2.ptr<const float>();
+    switch (src_type) {
+        case CV_8UC1: {
+            CV_CPU_DISPATCH(remapNearestInvoker_8UC1, (src_data, src_step, src_rows, src_cols, dst_data, dst_step, dst_rows, dst_cols, borderType, borderValue.val, map1_data, map1_step, map2_data, map2_step, hasRelativeFlag), CV_CPU_DISPATCH_MODES_ALL);
+            break;
+        }
+        case CV_8UC3: {
+            CV_CPU_DISPATCH(remapNearestInvoker_8UC3, (src_data, src_step, src_rows, src_cols, dst_data, dst_step, dst_rows, dst_cols, borderType, borderValue.val, map1_data, map1_step, map2_data, map2_step, hasRelativeFlag), CV_CPU_DISPATCH_MODES_ALL);
+            break;
+        }
+        case CV_8UC4: {
+            CV_CPU_DISPATCH(remapNearestInvoker_8UC4, (src_data, src_step, src_rows, src_cols, dst_data, dst_step, dst_rows, dst_cols, borderType, borderValue.val, map1_data, map1_step, map2_data, map2_step, hasRelativeFlag), CV_CPU_DISPATCH_MODES_ALL);
+            break;
+        }
+        case CV_16UC1: {
+            CV_CPU_DISPATCH(remapNearestInvoker_16UC1, ((const uint16_t*)src_data, src_step, src_rows, src_cols, (uint16_t*)dst_data, dst_step, dst_rows, dst_cols, borderType, borderValue.val, map1_data, map1_step, map2_data, map2_step, hasRelativeFlag), CV_CPU_DISPATCH_MODES_ALL);
+            break;
+        }
+        case CV_16UC3: {
+            CV_CPU_DISPATCH(remapNearestInvoker_16UC3, ((const uint16_t*)src_data, src_step, src_rows, src_cols, (uint16_t*)dst_data, dst_step, dst_rows, dst_cols, borderType, borderValue.val, map1_data, map1_step, map2_data, map2_step, hasRelativeFlag), CV_CPU_DISPATCH_MODES_ALL);
+            break;
+        }
+        case CV_16UC4: {
+            CV_CPU_DISPATCH(remapNearestInvoker_16UC4, ((const uint16_t*)src_data, src_step, src_rows, src_cols, (uint16_t*)dst_data, dst_step, dst_rows, dst_cols, borderType, borderValue.val, map1_data, map1_step, map2_data, map2_step, hasRelativeFlag), CV_CPU_DISPATCH_MODES_ALL);
+            break;
+        }
+        case CV_32FC1: {
+            CV_CPU_DISPATCH(remapNearestInvoker_32FC1, ((const float*)src_data, src_step, src_rows, src_cols, (float*)dst_data, dst_step, dst_rows, dst_cols, borderType, borderValue.val, map1_data, map1_step, map2_data, map2_step, hasRelativeFlag), CV_CPU_DISPATCH_MODES_ALL);
+            break;
+        }
+        case CV_32FC3: {
+            CV_CPU_DISPATCH(remapNearestInvoker_32FC3, ((const float*)src_data, src_step, src_rows, src_cols, (float*)dst_data, dst_step, dst_rows, dst_cols, borderType, borderValue.val, map1_data, map1_step, map2_data, map2_step, hasRelativeFlag), CV_CPU_DISPATCH_MODES_ALL);
+            break;
+        }
+        case CV_32FC4: {
+            CV_CPU_DISPATCH(remapNearestInvoker_32FC4, ((const float*)src_data, src_step, src_rows, src_cols, (float*)dst_data, dst_step, dst_rows, dst_cols, borderType, borderValue.val, map1_data, map1_step, map2_data, map2_step, hasRelativeFlag), CV_CPU_DISPATCH_MODES_ALL);
+            break;
+        }
+        // no default
+    }
+    }();
+    return true;
+}
+
+template <typename Fn, const Fn (&Tab)[2][CV_DEPTH_MAX], int StaticD>
+static Fn getWarpTab_(bool rel, int depth) {
+    if constexpr (StaticD >= 0) { CV_UNUSED(depth); return rel ? Tab[1][StaticD] : Tab[0][StaticD]; }
+    else return rel ? Tab[1][depth] : Tab[0][depth];
+}
+template <int StaticD>
+static RemapNNFunc getNNRemap_(bool rel, int depth) {
+    initNNDeltaTab2D();
+    return getWarpTab_<RemapNNFunc, nn_tab, StaticD>(rel, depth);
+}
+template <int StaticD>
+static RemapFunc getDynInterpRemap_(int interp, bool rel, int depth) {
+    if (interp == INTER_LINEAR) return getWarpTab_<RemapFunc, linear_tab, StaticD>(rel, depth);
+    if (interp == INTER_LANCZOS4) return getWarpTab_<RemapFunc, lanczos4_tab, StaticD>(rel, depth);
+    return 0;
+}
+static const void* initDynTab_(int interp, bool fixpt) {
+    if (interp == INTER_LINEAR) return initBilinearTab2D(fixpt);
+    if (interp == INTER_LANCZOS4) return initLanczos4Tab2D(fixpt);
+    return 0;
+}
+
+static constexpr WarpOps kDynamicWarpOps = {
+    &runBicubicWarpDynamic_,
+    &runRemapNNFast_<-1>,
+    &getNNRemap_<-1>,
+    &getDynInterpRemap_<-1>,
+    &initDynTab_,
+};
+
+static void remapImpl(InputArray _src, OutputArray _dst,
+                      InputArray _map1, InputArray _map2,
+                      int interpolation, int borderType, const Scalar& borderValue,
+                      AlgorithmHint hint, const WarpOps& ops)
 {
     CV_INSTRUMENT_REGION();
 
@@ -1606,60 +1765,16 @@ void cv::remap( InputArray _src, OutputArray _dst,
     if( interpolation == INTER_AREA )
         interpolation = INTER_LINEAR;
 
-    if (genericWarp(src, Mat(), map1, map2, dst, interpolation, borderType, borderValue, hasRelativeFlag)) {
+    if (interpolation == INTER_CUBIC && ops.runBicubic &&
+        ops.runBicubic(src, Mat(), map1, map2, dst, borderType, borderValue, hasRelativeFlag)) {
         return;
     }
 
     int type = src.type(), depth = CV_MAT_DEPTH(type);
 
-    if (interpolation == INTER_NEAREST && map1.depth() == CV_32F) {
-        const auto *src_data = src.ptr<const uchar>();
-        auto *dst_data = dst.ptr<uchar>();
-        size_t src_step = src.step, dst_step = dst.step,
-                map1_step = map1.step, map2_step = map2.step;
-        int src_rows = src.rows, src_cols = src.cols;
-        int dst_rows = dst.rows, dst_cols = dst.cols;
-        const float *map1_data = map1.ptr<const float>();
-        const float *map2_data = map2.ptr<const float>();
-        switch (src.type()) {
-            case CV_8UC1: {
-                CV_CPU_DISPATCH(remapNearestInvoker_8UC1, (src_data, src_step, src_rows, src_cols, dst_data, dst_step, dst_rows, dst_cols, borderType, borderValue.val, map1_data, map1_step, map2_data, map2_step, hasRelativeFlag), CV_CPU_DISPATCH_MODES_ALL);
-                break;
-            }
-            case CV_8UC3: {
-                CV_CPU_DISPATCH(remapNearestInvoker_8UC3, (src_data, src_step, src_rows, src_cols, dst_data, dst_step, dst_rows, dst_cols, borderType, borderValue.val, map1_data, map1_step, map2_data, map2_step, hasRelativeFlag), CV_CPU_DISPATCH_MODES_ALL);
-                break;
-            }
-            case CV_8UC4: {
-                CV_CPU_DISPATCH(remapNearestInvoker_8UC4, (src_data, src_step, src_rows, src_cols, dst_data, dst_step, dst_rows, dst_cols, borderType, borderValue.val, map1_data, map1_step, map2_data, map2_step, hasRelativeFlag), CV_CPU_DISPATCH_MODES_ALL);
-                break;
-            }
-            case CV_16UC1: {
-                CV_CPU_DISPATCH(remapNearestInvoker_16UC1, ((const uint16_t*)src_data, src_step, src_rows, src_cols, (uint16_t*)dst_data, dst_step, dst_rows, dst_cols, borderType, borderValue.val, map1_data, map1_step, map2_data, map2_step, hasRelativeFlag), CV_CPU_DISPATCH_MODES_ALL);
-                break;
-            }
-            case CV_16UC3: {
-                CV_CPU_DISPATCH(remapNearestInvoker_16UC3, ((const uint16_t*)src_data, src_step, src_rows, src_cols, (uint16_t*)dst_data, dst_step, dst_rows, dst_cols, borderType, borderValue.val, map1_data, map1_step, map2_data, map2_step, hasRelativeFlag), CV_CPU_DISPATCH_MODES_ALL);
-                break;
-            }
-            case CV_16UC4: {
-                CV_CPU_DISPATCH(remapNearestInvoker_16UC4, ((const uint16_t*)src_data, src_step, src_rows, src_cols, (uint16_t*)dst_data, dst_step, dst_rows, dst_cols, borderType, borderValue.val, map1_data, map1_step, map2_data, map2_step, hasRelativeFlag), CV_CPU_DISPATCH_MODES_ALL);
-                break;
-            }
-            case CV_32FC1: {
-                CV_CPU_DISPATCH(remapNearestInvoker_32FC1, ((const float*)src_data, src_step, src_rows, src_cols, (float*)dst_data, dst_step, dst_rows, dst_cols, borderType, borderValue.val, map1_data, map1_step, map2_data, map2_step, hasRelativeFlag), CV_CPU_DISPATCH_MODES_ALL);
-                break;
-            }
-            case CV_32FC3: {
-                CV_CPU_DISPATCH(remapNearestInvoker_32FC3, ((const float*)src_data, src_step, src_rows, src_cols, (float*)dst_data, dst_step, dst_rows, dst_cols, borderType, borderValue.val, map1_data, map1_step, map2_data, map2_step, hasRelativeFlag), CV_CPU_DISPATCH_MODES_ALL);
-                break;
-            }
-            case CV_32FC4: {
-                CV_CPU_DISPATCH(remapNearestInvoker_32FC4, ((const float*)src_data, src_step, src_rows, src_cols, (float*)dst_data, dst_step, dst_rows, dst_cols, borderType, borderValue.val, map1_data, map1_step, map2_data, map2_step, hasRelativeFlag), CV_CPU_DISPATCH_MODES_ALL);
-                break;
-            }
-            // no default
-        }
+    if (interpolation == INTER_NEAREST && map1.depth() == CV_32F &&
+        ops.remapNNFast && ops.remapNNFast(src, dst, map1, map2, borderType, borderValue, hasRelativeFlag)) {
+        return;
     }
 
     if (interpolation == INTER_LINEAR) {
@@ -1732,83 +1847,23 @@ void cv::remap( InputArray _src, OutputArray _dst,
     bool fixpt = depth == CV_8U;
     bool planar_input = false;
 
-    static RemapNNFunc nn_tab[2][CV_DEPTH_MAX] =
-    {
-        {
-            remapNearest<uchar, false>, remapNearest<uchar, false>, remapNearest<ushort, false>, remapNearest<ushort, false>,
-            remapNearest<int, false>, remapNearest<int, false>, remapNearest<int64, false>,
-            remapNearest<ushort, false>, remapNearest<ushort, false>, remapNearest<uchar, false>,
-            remapNearest<int64, false>, remapNearest<int64, false>, remapNearest<int, false>,
-            remapNearest<uchar, false>, remapNearest<uchar, false>, 0
-        },
-        {
-            remapNearest<uchar, true>, remapNearest<uchar, true>, remapNearest<ushort, true>, remapNearest<ushort, true>,
-            remapNearest<int, true>, remapNearest<int, true>, remapNearest<int64, true>,
-            remapNearest<ushort, true>, remapNearest<ushort, true>, remapNearest<uchar, true>,
-            remapNearest<int64, true>, remapNearest<int64, true>, remapNearest<int, true>,
-            remapNearest<uchar, true>, remapNearest<uchar, true>, 0
-        }
-    };
-
-    static RemapFunc linear_tab[2][CV_DEPTH_MAX] =
-    {
-        {
-            remapBilinear<FixedPtCast<int, uchar, INTER_REMAP_COEF_BITS>, RemapVec_8u<false>, short, false>, 0,
-            remapBilinear<Cast<float, ushort>, RemapNoVec<false>, float, false>,
-            remapBilinear<Cast<float, short>, RemapNoVec<false>, float, false>, 0,
-            remapBilinear<Cast<float, float>, RemapNoVec<false>, float, false>,
-            remapBilinear<Cast<double, double>, RemapNoVec<false>, float, false>, 0
-        },
-        {
-            remapBilinear<FixedPtCast<int, uchar, INTER_REMAP_COEF_BITS>, RemapVec_8u<true>, short, true>, 0,
-            remapBilinear<Cast<float, ushort>, RemapNoVec<true>, float, true>,
-            remapBilinear<Cast<float, short>, RemapNoVec<true>, float, true>, 0,
-            remapBilinear<Cast<float, float>, RemapNoVec<true>, float, true>,
-            remapBilinear<Cast<double, double>, RemapNoVec<true>, float, true>, 0
-        }
-    };
-
-    static RemapFunc lanczos4_tab[2][CV_DEPTH_MAX] =
-    {
-        {
-            remapLanczos4<FixedPtCast<int, uchar, INTER_REMAP_COEF_BITS>, short, INTER_REMAP_COEF_SCALE, false>, 0,
-            remapLanczos4<Cast<float, ushort>, float, 1, false>,
-            remapLanczos4<Cast<float, short>, float, 1, false>, 0,
-            remapLanczos4<Cast<float, float>, float, 1, false>,
-            remapLanczos4<Cast<double, double>, float, 1, false>, 0
-        },
-        {
-            remapLanczos4<FixedPtCast<int, uchar, INTER_REMAP_COEF_BITS>, short, INTER_REMAP_COEF_SCALE, true>, 0,
-            remapLanczos4<Cast<float, ushort>, float, 1, true>,
-            remapLanczos4<Cast<float, short>, float, 1, true>, 0,
-            remapLanczos4<Cast<float, float>, float, 1, true>,
-            remapLanczos4<Cast<double, double>, float, 1, true>, 0
-        }
-    };
-
-    const int relativeOptionIndex = (hasRelativeFlag ? 1 : 0);
     if( interpolation == INTER_NEAREST )
     {
-        initNNDeltaTab2D();
-        nnfunc = nn_tab[relativeOptionIndex][depth];
+        CV_Assert( ops.getNN != nullptr );
+        nnfunc = ops.getNN(hasRelativeFlag, depth);
         CV_Assert( nnfunc != 0 );
     }
     else
     {
-        if( interpolation == INTER_LINEAR )
-        {
-            ifunc = linear_tab[relativeOptionIndex][depth];
-            ctab = initBilinearTab2D(fixpt);
-        }
-        else if( interpolation == INTER_CUBIC )
+        if( interpolation == INTER_CUBIC )
             CV_Error(Error::StsBadArg, "Unsupported source type for INTER_CUBIC");
-        else if( interpolation == INTER_LANCZOS4 )
-        {
-            ifunc = lanczos4_tab[relativeOptionIndex][depth];
+        if( interpolation == INTER_LANCZOS4 )
             CV_Assert( _src.channels() <= 4 );
-            ctab = initLanczos4Tab2D(fixpt);
-        }
-        else
+        if( !ops.getInterp || !ops.initTab )
+            CV_Error( cv::Error::StsBadArg, "Unknown interpolation method" );
+        ifunc = ops.getInterp(interpolation, hasRelativeFlag, depth);
+        ctab = ops.initTab(interpolation, fixpt);
+        if( !ctab )
             CV_Error( cv::Error::StsBadArg, "Unknown interpolation method" );
         CV_Assert( ifunc != 0 );
     }
@@ -1832,6 +1887,15 @@ void cv::remap( InputArray _src, OutputArray _dst,
                          borderType, borderValue, planar_input, nnfunc, ifunc,
                          ctab);
     parallel_for_(Range(0, dst.rows), invoker, dst.total()/(double)(1<<16));
+}
+} // namespace cv::detail
+
+void cv::remap( InputArray _src, OutputArray _dst,
+                InputArray _map1, InputArray _map2,
+                int interpolation, int borderType, const Scalar& borderValue,
+                AlgorithmHint hint )
+{
+    detail::remapImpl(_src, _dst, _map1, _map2, interpolation, borderType, borderValue, hint, detail::kDynamicWarpOps);
 }
 
 
@@ -2157,10 +2221,11 @@ class WarpAffineInvoker :
 {
 public:
     WarpAffineInvoker(const Mat &_src, Mat &_dst, int _interpolation, int _borderType,
-                      const Scalar &_borderValue, int *_adelta, int *_bdelta, const double *_M) :
+                      const Scalar &_borderValue, int *_adelta, int *_bdelta, const double *_M,
+                      const detail::WarpOps* _ops) :
         ParallelLoopBody(), src(_src), dst(_dst), interpolation(_interpolation),
         borderType(_borderType), borderValue(_borderValue), adelta(_adelta), bdelta(_bdelta),
-        M(_M)
+        M(_M), ops(_ops)
     {
     }
 
@@ -2200,11 +2265,11 @@ public:
                 }
 
                 if( interpolation == INTER_NEAREST )
-                    remap( src, dpart, _XY, Mat(), interpolation, borderType, borderValue );
+                    detail::remapImpl( src, dpart, _XY, Mat(), interpolation, borderType, borderValue, ALGO_HINT_ACCURATE, *ops );
                 else
                 {
                     Mat _matA(bh, bw, CV_16U, A);
-                    remap( src, dpart, _XY, _matA, interpolation, borderType, borderValue );
+                    detail::remapImpl( src, dpart, _XY, _matA, interpolation, borderType, borderValue, ALGO_HINT_ACCURATE, *ops );
                 }
             }
         }
@@ -2217,6 +2282,7 @@ private:
     Scalar borderValue;
     int *adelta, *bdelta;
     const double *M;
+    const detail::WarpOps *ops;
 };
 
 #ifdef HAVE_OPENCL
@@ -2410,17 +2476,16 @@ static bool ocl_warpTransform(InputArray _src, OutputArray _dst, InputArray _M0,
 
 namespace hal {
 
-static void warpAffine(int src_type,
-                       const uchar * src_data, size_t src_step, int src_width, int src_height,
-                       uchar * dst_data, size_t dst_step, int dst_width, int dst_height,
-                       const double M[6], int interpolation, int borderType, const double borderValue[4], AlgorithmHint hint)
-{
-    CALL_HAL(warpAffine, cv_hal_warpAffine, src_type, src_data, src_step, src_width, src_height, dst_data, dst_step, dst_width, dst_height, M, interpolation, borderType, borderValue);
+using WarpNNFastFn = bool (*)(int, const uchar*, size_t, int, int, uchar*, size_t, int, int, const double*, int, const double*);
 
-    Mat src(Size(src_width, src_height), src_type, const_cast<uchar*>(src_data), src_step);
-    Mat dst(Size(dst_width, dst_height), src_type, dst_data, dst_step);
-
-    if (interpolation == INTER_NEAREST) {
+template <int StaticSrcType>
+static bool runWarpAffineNNFast_(int src_type_,
+    const uchar* src_data, size_t src_step, int src_width, int src_height,
+    uchar* dst_data, size_t dst_step, int dst_width, int dst_height,
+    const double M[6], int borderType, const double borderValue[4]) {
+    const int src_type = (StaticSrcType >= 0) ? StaticSrcType : src_type_;
+    if (!detail::isFastNNWarpType_(src_type)) return false;
+    [&]() CV_LAMBDA_ALWAYS_INLINE {
         switch (src_type) {
             case CV_8UC1: {
                 CV_CPU_DISPATCH(warpAffineNearestInvoker_8UC1, (src_data, src_step, src_height, src_width, dst_data, dst_step, dst_height, dst_width, M, borderType, borderValue), CV_CPU_DISPATCH_MODES_ALL);
@@ -2460,6 +2525,25 @@ static void warpAffine(int src_type,
             }
             // no default
         }
+    }();
+    return true;
+}
+
+static void warpAffine(int src_type,
+                       const uchar * src_data, size_t src_step, int src_width, int src_height,
+                       uchar * dst_data, size_t dst_step, int dst_width, int dst_height,
+                       const double M[6], int interpolation, int borderType, const double borderValue[4], AlgorithmHint hint,
+                       const detail::WarpOps& ops, WarpNNFastFn nnFast)
+{
+    CALL_HAL(warpAffine, cv_hal_warpAffine, src_type, src_data, src_step, src_width, src_height, dst_data, dst_step, dst_width, dst_height, M, interpolation, borderType, borderValue);
+
+    Mat src(Size(src_width, src_height), src_type, const_cast<uchar*>(src_data), src_step);
+    Mat dst(Size(dst_width, dst_height), src_type, dst_data, dst_step);
+
+    CV_UNUSED(hint);
+    if (interpolation == INTER_NEAREST && nnFast &&
+        nnFast(src_type, src_data, src_step, src_width, src_height, dst_data, dst_step, dst_width, dst_height, M, borderType, borderValue)) {
+        return;
     }
 
     if (interpolation == INTER_LINEAR) {
@@ -2531,7 +2615,7 @@ static void warpAffine(int src_type,
     Range range(0, dst.rows);
     WarpAffineInvoker invoker(src, dst, interpolation, borderType,
                               Scalar(borderValue[0], borderValue[1], borderValue[2], borderValue[3]),
-                              adelta, bdelta, M);
+                              adelta, bdelta, M, &ops);
     parallel_for_(range, invoker, dst.total()/(double)(1<<16));
 }
 
@@ -2623,10 +2707,11 @@ void warpAffineBlockline(int *adelta, int *bdelta, short* xy, short* alpha, int 
 } // cv::
 
 
-void cv::warpAffine( InputArray _src, OutputArray _dst,
-                     InputArray _M0, Size dsize,
-                     int flags, int borderType, const Scalar& borderValue,
-                     AlgorithmHint hint )
+namespace cv::detail {
+static void warpAffineImpl(InputArray _src, OutputArray _dst,
+                           InputArray _M0, Size dsize,
+                           int flags, int borderType, const Scalar& borderValue,
+                           AlgorithmHint hint, const WarpOps& ops, hal::WarpNNFastFn nnFast)
 {
     CV_INSTRUMENT_REGION();
 
@@ -2679,12 +2764,22 @@ void cv::warpAffine( InputArray _src, OutputArray _dst,
         M[2] = b1; M[5] = b2;
     }
 
-    if (genericWarp(src, matM, Mat(), Mat(), dst, interpolation, borderType, borderValue, false)) {
+    if (interpolation == INTER_CUBIC && ops.runBicubic &&
+        ops.runBicubic(src, matM, Mat(), Mat(), dst, borderType, borderValue, false)) {
         return;
     }
 
     hal::warpAffine(src.type(), src.data, src.step, src.cols, src.rows, dst.data, dst.step, dst.cols, dst.rows,
-                    M, interpolation, borderType, borderValue.val, hint);
+                    M, interpolation, borderType, borderValue.val, hint, ops, nnFast);
+}
+} // namespace cv::detail
+
+void cv::warpAffine( InputArray _src, OutputArray _dst,
+                     InputArray _M0, Size dsize,
+                     int flags, int borderType, const Scalar& borderValue,
+                     AlgorithmHint hint )
+{
+    detail::warpAffineImpl(_src, _dst, _M0, dsize, flags, borderType, borderValue, hint, detail::kDynamicWarpOps, &hal::runWarpAffineNNFast_<-1>);
 }
 
 
@@ -2948,9 +3043,9 @@ class WarpPerspectiveInvoker :
 {
 public:
     WarpPerspectiveInvoker(const Mat &_src, Mat &_dst, const double *_M, int _interpolation,
-                           int _borderType, const Scalar &_borderValue) :
+                           int _borderType, const Scalar &_borderValue, const detail::WarpOps* _ops) :
         ParallelLoopBody(), src(_src), dst(_dst), M(_M), interpolation(_interpolation),
-        borderType(_borderType), borderValue(_borderValue)
+        borderType(_borderType), borderValue(_borderValue), ops(_ops)
     {}
 
     virtual void operator() (const Range& range) const CV_OVERRIDE
@@ -2987,11 +3082,11 @@ public:
                 }
 
                 if( interpolation == INTER_NEAREST )
-                    remap( src, dpart, _XY, Mat(), interpolation, borderType, borderValue );
+                    detail::remapImpl( src, dpart, _XY, Mat(), interpolation, borderType, borderValue, ALGO_HINT_ACCURATE, *ops );
                 else
                 {
                     Mat _matA(bh, bw, CV_16U, A);
-                    remap( src, dpart, _XY, _matA, interpolation, borderType, borderValue );
+                    detail::remapImpl( src, dpart, _XY, _matA, interpolation, borderType, borderValue, ALGO_HINT_ACCURATE, *ops );
                 }
             }
         }
@@ -3003,18 +3098,19 @@ private:
     const double* M;
     int interpolation, borderType;
     Scalar borderValue;
+    const detail::WarpOps *ops;
 };
 
 namespace hal {
 
-static void warpPerspective(int src_type,
-                    const uchar * src_data, size_t src_step, int src_width, int src_height,
-                    uchar * dst_data, size_t dst_step, int dst_width, int dst_height,
-                    const double M[9], int interpolation, int borderType, const double borderValue[4], AlgorithmHint hint)
-{
-    CALL_HAL(warpPerspective, cv_hal_warpPerspective, src_type, src_data, src_step, src_width, src_height, dst_data, dst_step, dst_width, dst_height, M, interpolation, borderType, borderValue);
-
-    if (interpolation == INTER_NEAREST) {
+template <int StaticSrcType>
+static bool runWarpPerspectiveNNFast_(int src_type_,
+    const uchar* src_data, size_t src_step, int src_width, int src_height,
+    uchar* dst_data, size_t dst_step, int dst_width, int dst_height,
+    const double M[9], int borderType, const double borderValue[4]) {
+    const int src_type = (StaticSrcType >= 0) ? StaticSrcType : src_type_;
+    if (!detail::isFastNNWarpType_(src_type)) return false;
+    [&]() CV_LAMBDA_ALWAYS_INLINE {
         switch (src_type) {
             case CV_8UC1: {
                 CV_CPU_DISPATCH(warpPerspectiveNearestInvoker_8UC1, (src_data, src_step, src_height, src_width, dst_data, dst_step, dst_height, dst_width, M, borderType, borderValue), CV_CPU_DISPATCH_MODES_ALL);
@@ -3053,6 +3149,22 @@ static void warpPerspective(int src_type,
                 break;
             }
         }
+    }();
+    return true;
+}
+
+static void warpPerspective(int src_type,
+                    const uchar * src_data, size_t src_step, int src_width, int src_height,
+                    uchar * dst_data, size_t dst_step, int dst_width, int dst_height,
+                    const double M[9], int interpolation, int borderType, const double borderValue[4], AlgorithmHint hint,
+                    const detail::WarpOps& ops, WarpNNFastFn nnFast)
+{
+    CALL_HAL(warpPerspective, cv_hal_warpPerspective, src_type, src_data, src_step, src_width, src_height, dst_data, dst_step, dst_width, dst_height, M, interpolation, borderType, borderValue);
+
+    CV_UNUSED(hint);
+    if (interpolation == INTER_NEAREST && nnFast &&
+        nnFast(src_type, src_data, src_step, src_width, src_height, dst_data, dst_step, dst_width, dst_height, M, borderType, borderValue)) {
+        return;
     }
 
     if (interpolation == INTER_LINEAR) {
@@ -3116,7 +3228,7 @@ static void warpPerspective(int src_type,
     Mat dst(Size(dst_width, dst_height), src_type, dst_data, dst_step);
 
     Range range(0, dst.rows);
-    WarpPerspectiveInvoker invoker(src, dst, M, interpolation, borderType, Scalar(borderValue[0], borderValue[1], borderValue[2], borderValue[3]));
+    WarpPerspectiveInvoker invoker(src, dst, M, interpolation, borderType, Scalar(borderValue[0], borderValue[1], borderValue[2], borderValue[3]), &ops);
     parallel_for_(range, invoker, dst.total()/(double)(1<<16));
 }
 
@@ -3191,9 +3303,10 @@ void warpPerspectiveBlockline(const double *M, short* xy, short* alpha, double X
 } // hal::
 } // cv::
 
-void cv::warpPerspective( InputArray _src, OutputArray _dst, InputArray _M0,
-                          Size dsize, int flags, int borderType, const Scalar& borderValue,
-                          AlgorithmHint hint )
+namespace cv::detail {
+static void warpPerspectiveImpl(InputArray _src, OutputArray _dst, InputArray _M0,
+                                Size dsize, int flags, int borderType, const Scalar& borderValue,
+                                AlgorithmHint hint, const WarpOps& ops, hal::WarpNNFastFn nnFast)
 {
     CV_INSTRUMENT_REGION();
 
@@ -3238,12 +3351,21 @@ void cv::warpPerspective( InputArray _src, OutputArray _dst, InputArray _M0,
     if( !(flags & WARP_INVERSE_MAP) )
         invert(matM, matM);
 
-    if (genericWarp(src, matM, Mat(), Mat(), dst, interpolation, borderType, borderValue, false)) {
+    if (interpolation == INTER_CUBIC && ops.runBicubic &&
+        ops.runBicubic(src, matM, Mat(), Mat(), dst, borderType, borderValue, false)) {
         return;
     }
 
     hal::warpPerspective(src.type(), src.data, src.step, src.cols, src.rows, dst.data, dst.step, dst.cols, dst.rows,
-                        matM.ptr<double>(), interpolation, borderType, borderValue.val, hint);
+                        matM.ptr<double>(), interpolation, borderType, borderValue.val, hint, ops, nnFast);
+}
+} // namespace cv::detail
+
+void cv::warpPerspective( InputArray _src, OutputArray _dst, InputArray _M0,
+                          Size dsize, int flags, int borderType, const Scalar& borderValue,
+                          AlgorithmHint hint )
+{
+    detail::warpPerspectiveImpl(_src, _dst, _M0, dsize, flags, borderType, borderValue, hint, detail::kDynamicWarpOps, &hal::runWarpPerspectiveNNFast_<-1>);
 }
 
 /****************************************************************************************

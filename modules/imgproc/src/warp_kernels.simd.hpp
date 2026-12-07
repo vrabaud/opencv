@@ -8509,7 +8509,7 @@ static CV_ALWAYS_INLINE ImgWarpFunc getBicubicWarpCnFunc(int cn)
 
 }
 
-ImgWarpFunc getBicubicWarpFunc_(int type)
+static CV_ALWAYS_INLINE ImgWarpFunc getBicubicWarpFuncImpl_(int type)
 {
     int cn = CV_MAT_CN(type);
     switch (CV_MAT_DEPTH(type)) {
@@ -8521,6 +8521,8 @@ ImgWarpFunc getBicubicWarpFunc_(int type)
     default:     return nullptr;
     }
 }
+
+ImgWarpFunc getBicubicWarpFunc_(int type) { return getBicubicWarpFuncImpl_(type); }
 
 #endif // CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY
 
