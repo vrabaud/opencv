@@ -68,6 +68,31 @@ namespace cv
 
 ///////////////////////////// new-style kernel-base image warping without tables ////////////////////////
 
+template <typename DstT>
+static inline void copyWarpMat_(const Mat& M_, DstT* dst, int rows)
+{
+    if (M_.type() == CV_32F)
+    {
+        for (int r = 0; r < rows; ++r)
+        {
+            const float* row = M_.ptr<float>(r);
+            dst[r * 3 + 0] = static_cast<DstT>(row[0]);
+            dst[r * 3 + 1] = static_cast<DstT>(row[1]);
+            dst[r * 3 + 2] = static_cast<DstT>(row[2]);
+        }
+    }
+    else
+    {
+        for (int r = 0; r < rows; ++r)
+        {
+            const double* row = M_.ptr<double>(r);
+            dst[r * 3 + 0] = static_cast<DstT>(row[0]);
+            dst[r * 3 + 1] = static_cast<DstT>(row[1]);
+            dst[r * 3 + 2] = static_cast<DstT>(row[2]);
+        }
+    }
+}
+
 ImgWarpFunc getImgWarpFunc(int type, int interpolation)
 {
     if (interpolation == INTER_CUBIC) {
@@ -97,8 +122,7 @@ static bool genericWarp(const Mat& src, const Mat& M_, const Mat& mapx, const Ma
         }
         CV_Assert(M_.size() == Size(3, 2) || M_.size() == Size(3, 3));
         CV_Assert(M_.type() == CV_32F || M_.type() == CV_64F);
-        Mat Mcopy(M_.size(), CV_32F, Mdata.val);
-        M_.convertTo(Mcopy, CV_32F);
+        copyWarpMat_(M_, Mdata.val, M_.rows);
     } else {
         if (mapx.empty()) {
             CV_Error(Error::StsBadArg, "When M is empty, mapx and/or mapy must be non-empty");
@@ -1261,7 +1285,15 @@ public:
                         }
                     }
                     else if( !planar_input )
-                        (*m1)(Rect(x, y, bcols, brows)).convertTo(bufxy, bufxy.depth());
+                    {
+                        for( y1 = 0; y1 < brows; y1++ )
+                        {
+                            short* XY = bufxy.ptr<short>(y1);
+                            const float* sXY = m1->ptr<float>(y+y1) + x*2;
+                            for( x1 = 0; x1 < bcols * 2; x1++ )
+                                XY[x1] = saturate_cast<short>(sXY[x1]);
+                        }
+                    }
                     else
                     {
                         for( y1 = 0; y1 < brows; y1++ )
@@ -2633,7 +2665,7 @@ void cv::warpAffine( InputArray _src, OutputArray _dst,
         interpolation = INTER_LINEAR;
 
     CV_Assert( (M0.type() == CV_32F || M0.type() == CV_64F) && M0.rows == 2 && M0.cols == 3 );
-    M0.convertTo(matM, matM.type());
+    copyWarpMat_(M0, M, 2);
 
     if( !(flags & WARP_INVERSE_MAP) )
     {
@@ -3201,7 +3233,7 @@ void cv::warpPerspective( InputArray _src, OutputArray _dst, InputArray _M0,
         interpolation = INTER_LINEAR;
 
     CV_Assert( (M0.type() == CV_32F || M0.type() == CV_64F) && M0.rows == 3 && M0.cols == 3 );
-    M0.convertTo(matM, matM.type());
+    copyWarpMat_(M0, M, 3);
 
     if( !(flags & WARP_INVERSE_MAP) )
         invert(matM, matM);

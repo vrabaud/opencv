@@ -3795,7 +3795,13 @@ Ptr<BaseFilter> getLinearFilter(
     if( _kernel.type() == kdepth )
         kernel = _kernel;
     else
-        _kernel.convertTo(kernel, kdepth, _kernel.type() == CV_32S ? 1./(1 << bits) : 1.);
+    {
+        double scale = _kernel.type() == CV_32S ? 1./(1 << bits) : 1.;
+        if (kdepth == CV_64F)
+            convertFilterKernel_<double>(_kernel, kernel, CV_64F, scale);
+        else
+            convertFilterKernel_<float>(_kernel, kernel, CV_32F, scale);
+    }
 
     if( sdepth == CV_8U && ddepth == CV_8U )
         return makePtr<Filter2D<uchar, Cast<float, uchar>, FilterVec_8u> >

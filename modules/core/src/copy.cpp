@@ -470,7 +470,28 @@ void Mat::copyTo( OutputArray _dst ) const
         return;
     }
 
-    if( dims == 0 && empty() )
+    detail::copyToSameType( *this, _dst );
+}
+
+void detail::copyToSameType( const Mat& src_in, OutputArray _dst )
+{
+    CV_INSTRUMENT_REGION();
+#ifdef HAVE_CUDA
+    if (_dst.isGpuMat())
+    {
+        _dst.getGpuMat().upload(src_in);
+        return;
+    }
+#endif
+    const Mat* const _self = &src_in;
+    const int dims = _self->dims;
+    const int rows = _self->rows;
+    const int cols = _self->cols;
+    const uchar* const data = _self->data;
+    const MatSize& size = _self->size;
+    int stype = _self->type();
+
+    if( dims == 0 && _self->empty() )
     {
         _dst.release();
         void* obj = _dst.getObj();
@@ -489,7 +510,7 @@ void Mat::copyTo( OutputArray _dst ) const
     if( _dst.isUMat() )
     {
         CV_Assert(detail::g_umat_wrap_ops != nullptr);
-        detail::g_umat_wrap_ops->uploadMatToUMat(*this, _dst, allowTransposed);
+        detail::g_umat_wrap_ops->uploadMatToUMat(*_self, _dst, allowTransposed);
         return;
     }
 
@@ -502,8 +523,8 @@ void Mat::copyTo( OutputArray _dst ) const
 
         if( rows > 0 && cols > 0 )
         {
-            Mat src = *this;
-            Size sz = getContinuousSize2D(src, dst, (int)elemSize());
+            Mat src = *_self;
+            Size sz = getContinuousSize2D(src, dst, (int)_self->elemSize());
             CV_CheckGE(sz.width, 0, "");
 
             const uchar* sptr = src.data;
@@ -524,12 +545,12 @@ void Mat::copyTo( OutputArray _dst ) const
     if( data == dst.data )
         return;
 
-    if( total() != 0 )
+    if( _self->total() != 0 )
     {
-        const Mat* arrays[] = { this, &dst };
+        const Mat* arrays[] = { _self, &dst };
         uchar* ptrs[2] = {};
         NAryMatIterator it(arrays, ptrs, 2);
-        size_t sz = it.size*elemSize();
+        size_t sz = it.size*_self->elemSize();
 
         for( size_t i = 0; i < it.nplanes; i++, ++it )
             memcpy(ptrs[1], ptrs[0], sz);

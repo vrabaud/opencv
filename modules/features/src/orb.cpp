@@ -1073,7 +1073,7 @@ void ORB_Impl::detectAndCompute( InputArray _image, InputArray _mask,
     std::vector<Rect> layerInfo(nLevels);
     std::vector<int> layerOfs(nLevels);
     std::vector<float> layerScale(nLevels);
-    Mat imagePyramid, maskPyramid;
+    Mat1b imagePyramid, maskPyramid;
     UMat uimagePyramid, ulayerInfo;
 
     float level0_inv_scale = 1.0f / getScale(0, firstLevel, scaleFactor);
@@ -1104,11 +1104,11 @@ void ORB_Impl::detectAndCompute( InputArray _image, InputArray _mask,
     }
     bufSize.height = level_ofs.y + level_dy;
 
-    imagePyramid.create(bufSize, CV_8U);
+    imagePyramid.create(bufSize);
     if( !mask.empty() )
-        maskPyramid.create(bufSize, CV_8U);
+        maskPyramid.create(bufSize);
 
-    Mat prevImg = image, prevMask = mask;
+    Mat1b prevImg = image, prevMask = mask;
 
     // Pre-compute the scale pyramids
     for (level = 0; level < nLevels; ++level)
@@ -1117,8 +1117,8 @@ void ORB_Impl::detectAndCompute( InputArray _image, InputArray _mask,
         Size sz(linfo.width, linfo.height);
         Size wholeSize(sz.width + border*2, sz.height + border*2);
         Rect wholeLinfo = Rect(linfo.x - border, linfo.y - border, wholeSize.width, wholeSize.height);
-        Mat extImg = imagePyramid(wholeLinfo), extMask;
-        Mat currImg = extImg(Rect(border, border, sz.width, sz.height)), currMask;
+        Mat1b extImg = imagePyramid(wholeLinfo), extMask;
+        Mat1b currImg = extImg(Rect(border, border, sz.width, sz.height)), currMask;
 
         if( !mask.empty() )
         {
@@ -1228,7 +1228,7 @@ void ORB_Impl::detectAndCompute( InputArray _image, InputArray _mask,
         for( level = 0; level < nLevels; level++ )
         {
             // preprocess the resized image
-            Mat workingMat = imagePyramid(layerInfo[level]);
+            Mat1b workingMat = imagePyramid(layerInfo[level]);
 
             //boxFilter(working_mat, working_mat, working_mat.depth(), Size(5,5), Point(-1,-1), true, BORDER_REFLECT_101);
             GaussianBlur(workingMat, workingMat, Size(7, 7), 2, 2, BORDER_REFLECT_101);

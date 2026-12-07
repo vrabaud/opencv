@@ -851,7 +851,11 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
 
     Mat src = _src.getMat();
     if (src.empty()) {
-        src.convertTo(_dst, dtype);
+        _dst.release();
+        bool allowTransposed = src.dims == 1 ||
+            _dst.kind() == _InputArray::STD_VECTOR ||
+            (_dst.fixedSize() && _dst.dims() == 1);
+        _dst.create(src.size, dtype, -1, allowTransposed);
         return;
     }
     if (sdepth == CV_16F)

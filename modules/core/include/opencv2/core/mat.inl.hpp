@@ -165,6 +165,7 @@ struct UMatWrapOps {
 };
 CV_EXPORTS extern const UMatWrapOps* g_umat_wrap_ops;
 CV_EXPORTS void ensureUMatWrapOps();
+CV_EXPORTS void copyToSameType(const Mat& src, OutputArray dst);
 
 template <int StaticSrcType = -1>
 struct UMatTempPin {
@@ -1862,7 +1863,9 @@ Mat_<_Tp> Mat_<_Tp>::diag(int d) const
 template<typename _Tp> inline
 Mat_<_Tp> Mat_<_Tp>::clone() const
 {
-    return Mat_(Mat::clone());
+    Mat_<_Tp> m;
+    detail::copyToSameType(*this, m);
+    return m;
 }
 
 template<typename _Tp> inline

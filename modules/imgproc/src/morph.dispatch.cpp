@@ -1200,6 +1200,79 @@ static bool ipp_morphologyEx(int op, InputArray _src, OutputArray _dst,
 #endif
 #endif
 
+template <typename T>
+static void fillHitMissKernels_(const Mat& kernel, Mat1b& k1, Mat1b& k2)
+{
+    for (int r = 0; r < kernel.rows; ++r)
+    {
+        const T* s = kernel.ptr<T>(r);
+        uchar *p1 = k1.ptr<uchar>(r), *p2 = k2.ptr<uchar>(r);
+        for (int c = 0; c < kernel.cols; ++c)
+        {
+            double v;
+            if constexpr (std::is_same_v<T, hfloat>)
+                v = float(s[c]);
+            else
+                v = static_cast<double>(s[c]);
+            p1[c] = (v == 1.0) ? uchar(255) : uchar(0);
+            p2[c] = (v == -1.0) ? uchar(255) : uchar(0);
+        }
+    }
+}
+
+static bool buildHitMissKernels_(const Mat& kernel, Mat1b& k1, Mat1b& k2)
+{
+    if (kernel.channels() != 1 || kernel.dims != 2)
+        return false;
+    k1.create(kernel.rows, kernel.cols);
+    k2.create(kernel.rows, kernel.cols);
+    switch (kernel.depth())
+    {
+    case CV_8U:  fillHitMissKernels_<uchar>(kernel, k1, k2);  return true;
+    case CV_8S:  fillHitMissKernels_<schar>(kernel, k1, k2);  return true;
+    case CV_16U: fillHitMissKernels_<ushort>(kernel, k1, k2); return true;
+    case CV_16S: fillHitMissKernels_<short>(kernel, k1, k2);  return true;
+    case CV_32S: fillHitMissKernels_<int>(kernel, k1, k2);    return true;
+    case CV_32F: fillHitMissKernels_<float>(kernel, k1, k2);  return true;
+    case CV_64F: fillHitMissKernels_<double>(kernel, k1, k2); return true;
+    case CV_16F: fillHitMissKernels_<hfloat>(kernel, k1, k2); return true;
+    default: return false;
+    }
+}
+
+static void morphHitMiss_(const Mat& src, Mat& dst, const Mat& kernel,
+                          Point anchor, int iterations, int borderType,
+                          const Scalar& borderValue)
+{
+    CV_Assert(src.type() == CV_8UC1);
+    if (countNonZero(kernel) <= 0)
+    {
+        src.copyTo(dst);
+        return;
+    }
+    Mat1b k1, k2, e1, e2;
+    if (!buildHitMissKernels_(kernel, k1, k2))
+    {
+        k1 = (kernel == 1);
+        k2 = (kernel == -1);
+    }
+
+    if (countNonZero(k1) <= 0)
+        e1 = Mat1b(src.size(), uchar(255));
+    else
+        erode(src, e1, k1, anchor, iterations, borderType, borderValue);
+
+    if (countNonZero(k2) <= 0)
+        e2 = Mat1b(src.size(), uchar(255));
+    else
+    {
+        Mat1b src_complement;
+        bitwise_not(src, src_complement);
+        erode(src_complement, e2, k2, anchor, iterations, borderType, borderValue);
+    }
+    bitwise_and(e1, e2, dst);
+}
+
 void morphologyEx( InputArray _src, OutputArray _dst, int op,
                        InputArray _kernel, Point anchor, int iterations,
                        int borderType, const Scalar& borderValue )
@@ -1250,49 +1323,24 @@ void morphologyEx( InputArray _src, OutputArray _dst, int op,
     case MORPH_GRADIENT:
         erode( src, temp, kernel, anchor, iterations, borderType, borderValue );
         dilate( src, dst, kernel, anchor, iterations, borderType, borderValue );
-        dst -= temp;
+        subtract( dst, temp, dst );
         break;
     case MORPH_TOPHAT:
         if( src.data != dst.data )
             temp = dst;
         erode( src, temp, kernel, anchor, iterations, borderType, borderValue );
         dilate( temp, temp, kernel, anchor, iterations, borderType, borderValue );
-        dst = src - temp;
+        subtract( src, temp, dst );
         break;
     case MORPH_BLACKHAT:
         if( src.data != dst.data )
             temp = dst;
         dilate( src, temp, kernel, anchor, iterations, borderType, borderValue );
         erode( temp, temp, kernel, anchor, iterations, borderType, borderValue );
-        dst = temp - src;
+        subtract( temp, src, dst );
         break;
     case MORPH_HITMISS:
-        CV_Assert(src.type() == CV_8UC1);
-        if(countNonZero(kernel) <=0)
-        {
-            src.copyTo(dst);
-            break;
-        }
-        {
-            Mat k1, k2, e1, e2;
-            k1 = (kernel == 1);
-            k2 = (kernel == -1);
-
-            if (countNonZero(k1) <= 0)
-                e1 = Mat(src.size(), src.type(), Scalar(255));
-            else
-                erode(src, e1, k1, anchor, iterations, borderType, borderValue);
-
-            if (countNonZero(k2) <= 0)
-                e2 = Mat(src.size(), src.type(), Scalar(255));
-            else
-            {
-                Mat src_complement;
-                bitwise_not(src, src_complement);
-                erode(src_complement, e2, k2, anchor, iterations, borderType, borderValue);
-            }
-            dst = e1 & e2;
-        }
+        morphHitMiss_(src, dst, kernel, anchor, iterations, borderType, borderValue);
         break;
     default:
         CV_Error( cv::Error::StsBadArg, "unknown morphological operation" );

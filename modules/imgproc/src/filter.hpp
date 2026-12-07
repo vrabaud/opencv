@@ -69,6 +69,62 @@ bool ocl_sepFilter2D_BitExact(
 
 void preprocess2DKernel(const Mat& kernel, std::vector<Point>& coords, std::vector<uchar>& coeffs);
 
+template <typename ST, typename DT>
+static inline void convertFilterKernelRows_(const Mat& src, Mat& dst, int ddepth, double alpha)
+{
+    const int cn = src.channels(), cols_cn = src.cols * cn;
+    dst.create(src.rows, src.cols, CV_MAKETYPE(ddepth, cn));
+    for (int r = 0; r < src.rows; ++r)
+    {
+        const ST* s = src.ptr<ST>(r);
+        DT* dptr = dst.ptr<DT>(r);
+        for (int x = 0; x < cols_cn; ++x)
+        {
+            if constexpr (std::is_same_v<ST, hfloat> || std::is_same_v<ST, bfloat> ||
+                          std::is_same_v<ST, fp8_t> || std::is_same_v<ST, fp8a_t>)
+                dptr[x] = saturate_cast<DT>(float(s[x]) * alpha);
+            else if constexpr (std::is_same_v<ST, bool>)
+                dptr[x] = saturate_cast<DT>((s[x] ? 1.0 : 0.0) * alpha);
+            else
+                dptr[x] = saturate_cast<DT>(s[x] * alpha);
+        }
+    }
+}
+
+template <typename DT>
+static inline void convertFilterKernel_(const Mat& src, Mat& dst, int ddepth, double alpha = 1.0)
+{
+    switch (src.depth())
+    {
+    case CV_8U:          convertFilterKernelRows_<uchar, DT>(src, dst, ddepth, alpha); break;
+    case CV_8S:          convertFilterKernelRows_<schar, DT>(src, dst, ddepth, alpha); break;
+    case CV_16U:         convertFilterKernelRows_<ushort, DT>(src, dst, ddepth, alpha); break;
+    case CV_16S:         convertFilterKernelRows_<short, DT>(src, dst, ddepth, alpha); break;
+    case CV_32S:         convertFilterKernelRows_<int, DT>(src, dst, ddepth, alpha); break;
+    case CV_32U:         convertFilterKernelRows_<unsigned, DT>(src, dst, ddepth, alpha); break;
+    case CV_32F:         convertFilterKernelRows_<float, DT>(src, dst, ddepth, alpha); break;
+    case CV_64F:         convertFilterKernelRows_<double, DT>(src, dst, ddepth, alpha); break;
+    case CV_64U:         convertFilterKernelRows_<uint64_t, DT>(src, dst, ddepth, alpha); break;
+    case CV_64S:         convertFilterKernelRows_<int64_t, DT>(src, dst, ddepth, alpha); break;
+    case CV_16F:         convertFilterKernelRows_<hfloat, DT>(src, dst, ddepth, alpha); break;
+    case CV_16BF:        convertFilterKernelRows_<bfloat, DT>(src, dst, ddepth, alpha); break;
+    case CV_8F_E4M3FN:   convertFilterKernelRows_<fp8_t, DT>(src, dst, ddepth, alpha); break;
+    case CV_8F_E4M3FNUZ: convertFilterKernelRows_<fp8a_t, DT>(src, dst, ddepth, alpha); break;
+    case CV_Bool:        convertFilterKernelRows_<bool, DT>(src, dst, ddepth, alpha); break;
+    default:
+        CV_Error(cv::Error::StsUnsupportedFormat, "Unsupported filter kernel depth");
+        break;
+    }
+}
+
+static inline void convertFilterKernelByDepth_(const Mat& src, Mat& dst, int ddepth, double alpha = 1.0)
+{
+    if (ddepth == CV_32F) convertFilterKernel_<float>(src, dst, CV_32F, alpha);
+    else if (ddepth == CV_64F) convertFilterKernel_<double>(src, dst, CV_64F, alpha);
+    else if (ddepth == CV_32S) convertFilterKernel_<int>(src, dst, CV_32S, alpha);
+    else CV_Error(cv::Error::StsUnsupportedFormat, "Unsupported filter kernel target depth");
+}
+
 }  // namespace
 
 #endif

@@ -308,9 +308,9 @@ Ptr<BaseColumnFilter> getLinearColumnFilter(
 
 static bool createBitExactKernel_32S(const Mat& kernel, Mat& kernel_dst, int bits)
 {
-    kernel.convertTo(kernel_dst, CV_32S, (1 << bits));
+    convertFilterKernel_<int>(kernel, kernel_dst, CV_32S, double(1 << bits));
     Mat_<double> kernel_64f;
-    kernel.convertTo(kernel_64f, CV_64F, (1 << bits));
+    convertFilterKernel_<double>(kernel, kernel_64f, CV_64F, double(1 << bits));
     int ksize = (int)kernel.total();
     const double eps = 10 * FLT_EPSILON * (1 << bits);
     for (int i = 0; i < ksize; i++)
@@ -384,11 +384,11 @@ Ptr<FilterEngine> createSeparableLinearFilter(
     if (!isBitExactMode)
     {
         if( _rowKernel.type() != bdepth )
-            _rowKernel.convertTo( rowKernel, bdepth );
+            convertFilterKernelByDepth_( _rowKernel, rowKernel, bdepth );
         else
             rowKernel = _rowKernel;
         if( _columnKernel.type() != bdepth )
-            _columnKernel.convertTo( columnKernel, bdepth );
+            convertFilterKernelByDepth_( _columnKernel, columnKernel, bdepth );
         else
             columnKernel = _columnKernel;
     }
@@ -1549,9 +1549,9 @@ void filter2D( InputArray src, OutputArray dst, InputArray kernel,
     Mat K = kernel.getMat(), tempK;
     if (params.scale != 1) {
         int kdepth = K.depth();
-        K.convertTo(tempK,
+        convertFilterKernelByDepth_(K, tempK,
             kdepth == CV_32F || kdepth == CV_64F ? kdepth : CV_32F,
-            params.scale, 0);
+            params.scale);
         K = tempK;
     }
     CV_Assert(params.borderValue == Scalar());

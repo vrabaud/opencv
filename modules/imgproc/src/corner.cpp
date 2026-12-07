@@ -266,7 +266,7 @@ cornerEigenValsVecs( const Mat& src, Mat& eigenv, int block_size,
     }
 
     Size size = src.size();
-    Mat cov( size, CV_32FC3 );
+    Mat3f cov( size );
     int i, j;
 
     for( i = 0; i < size.height; i++ )
@@ -310,7 +310,7 @@ cornerEigenValsVecs( const Mat& src, Mat& eigenv, int block_size,
         }
     }
 
-    boxFilter(cov, cov, cov.depth(), Size(block_size, block_size),
+    boxFilter(cov, cov, CV_32F, Size(block_size, block_size),
         Point(-1,-1), false, borderType );
 
     if( op_type == MINEIGENVAL )

@@ -304,7 +304,8 @@ void cv::goodFeaturesToTrack( InputArray _image, OutputArray _corners,
                ocl_goodFeaturesToTrack(_image, _corners, maxCorners, qualityLevel, minDistance,
                                        _mask, _cornersQuality, blockSize, gradientSize, useHarrisDetector, harrisK))
 
-    Mat image = _image.getMat(), eig, tmp;
+    Mat image = _image.getMat();
+    Mat1f eig, tmp;
     if (image.empty())
     {
         _corners.release();
