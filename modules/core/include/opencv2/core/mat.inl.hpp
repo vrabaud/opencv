@@ -151,22 +151,22 @@ CV__DEBUG_NS_BEGIN
 
 //////////////////////// Input/Output Arrays ////////////////////////
 
-inline void _InputArray::init(int _flags, const void* _obj)
+CV_ALWAYS_INLINE void _InputArray::init(int _flags, const void* _obj)
 { flags = _flags; obj = (void*)_obj; }
 
-inline void _InputArray::init(int _flags, const void* _obj, Size _sz)
+CV_ALWAYS_INLINE void _InputArray::init(int _flags, const void* _obj, Size _sz)
 { flags = _flags; obj = (void*)_obj; sz = _sz; }
 
-inline void* _InputArray::getObj() const { return obj; }
-inline _InputArray::KindFlag _InputArray::kind() const {
+CV_ALWAYS_INLINE void* _InputArray::getObj() const { return obj; }
+CV_ALWAYS_INLINE _InputArray::KindFlag _InputArray::kind() const {
   return static_cast<KindFlag>(flags & KIND_MASK);
 }
-inline int _InputArray::getFlags() const { return flags; }
-inline Size _InputArray::getSz() const { return sz; }
+CV_ALWAYS_INLINE int _InputArray::getFlags() const { return flags; }
+CV_ALWAYS_INLINE Size _InputArray::getSz() const { return sz; }
 
-inline _InputArray::_InputArray() { init(0 + NONE, 0); }
-inline _InputArray::_InputArray(int _flags, void* _obj) { init(_flags, _obj); }
-inline _InputArray::_InputArray(const Mat& m) { init(+MAT+ACCESS_READ, &m); }
+CV_ALWAYS_INLINE _InputArray::_InputArray() { init(0 + NONE, 0); }
+CV_ALWAYS_INLINE _InputArray::_InputArray(int _flags, void* _obj) { init(_flags, _obj); }
+CV_ALWAYS_INLINE _InputArray::_InputArray(const Mat& m) { init(+MAT+ACCESS_READ, &m); }
 inline _InputArray::_InputArray(const std::vector<Mat>& vec) { init(+STD_VECTOR_MAT+ACCESS_READ, &vec); }
 inline _InputArray::_InputArray(const UMat& m) { init(+UMAT+ACCESS_READ, &m); }
 inline _InputArray::_InputArray(const std::vector<UMat>& vec) { init(+STD_VECTOR_UMAT+ACCESS_READ, &vec); }
@@ -198,7 +198,7 @@ template<typename _Tp> inline
 _InputArray::_InputArray(const std::vector<Mat_<_Tp> >& vec)
 { init(FIXED_TYPE + STD_VECTOR_MAT + traits::Type<_Tp>::value + ACCESS_READ, &vec); }
 
-template<typename _Tp, int m, int n> inline
+template<typename _Tp, int m, int n> CV_ALWAYS_INLINE
 _InputArray::_InputArray(const Matx<_Tp, m, n>& mtx)
 { init(FIXED_TYPE + FIXED_SIZE + MATX + traits::Type<_Tp>::value + ACCESS_READ, &mtx, Size(n, m)); }
 
@@ -206,11 +206,11 @@ template<typename _Tp> inline
 _InputArray::_InputArray(const _Tp* vec, int n)
 { init(FIXED_TYPE + FIXED_SIZE + MATX + traits::Type<_Tp>::value + ACCESS_READ, vec, Size(n, 1)); }
 
-template<typename _Tp> inline
+template<typename _Tp> CV_ALWAYS_INLINE
 _InputArray::_InputArray(const Mat_<_Tp>& m)
 { init(FIXED_TYPE + MAT + traits::Type<_Tp>::value + ACCESS_READ, &m); }
 
-inline _InputArray::_InputArray(const double& val)
+CV_ALWAYS_INLINE _InputArray::_InputArray(const double& val)
 { init(FIXED_TYPE + FIXED_SIZE + MATX + CV_64F + ACCESS_READ, &val, Size(1,1)); }
 
 inline _InputArray::_InputArray(const cuda::GpuMat& d_mat)
@@ -250,7 +250,7 @@ _InputArray _InputArray::rawIn(const std::array<_Tp, _Nm>& arr)
     return v;
 }
 
-inline _InputArray::~_InputArray() {}
+CV_ALWAYS_INLINE _InputArray::~_InputArray() {}
 
 #if defined(__GNUC__) || defined(__clang__)
 #  define CV_IS_COMPILE_TIME_CONSTANT(x) __builtin_constant_p(x)
@@ -258,43 +258,47 @@ inline _InputArray::~_InputArray() {}
 #  define CV_IS_COMPILE_TIME_CONSTANT(x) 0
 #endif
 
-inline Mat _InputArray::getMat(int i) const
+CV_ALWAYS_INLINE Mat _InputArray::getMat(int i) const
 {
-    if (i < 0 && CV_IS_COMPILE_TIME_CONSTANT(flags)) {
-        const int k = flags & KIND_MASK;
+    const int _f = flags;
+    if (i < 0 && CV_IS_COMPILE_TIME_CONSTANT(_f)) {
+        const int k = _f & KIND_MASK;
         if (k == MAT)
             return *static_cast<const Mat*>(getObj());
         if (k == MATX)
-            return Mat(sz, flags, getObj());
+            return Mat(sz, _f, getObj());
         if (k == NONE)
             return Mat();
     }
     return getMat_(i);
 }
 
-inline int _InputArray::depth(int i) const {
-  if (i < 0 && CV_IS_COMPILE_TIME_CONSTANT(flags)) {
-    if (flags & FIXED_TYPE) return CV_MAT_DEPTH(flags);
-    if ((flags & KIND_MASK) == MAT)
+CV_ALWAYS_INLINE int _InputArray::depth(int i) const {
+  const int _f = flags;
+  if (i < 0 && CV_IS_COMPILE_TIME_CONSTANT(_f)) {
+    if (_f & FIXED_TYPE) return CV_MAT_DEPTH(_f);
+    if ((_f & KIND_MASK) == MAT)
       return static_cast<const Mat*>(getObj())->depth();
   }
   return depth_(i);
 }
 
-inline int _InputArray::type(int i) const {
-  if (i < 0 && CV_IS_COMPILE_TIME_CONSTANT(flags)) {
-    if (flags & FIXED_TYPE) return CV_MAT_TYPE(flags);
-    if ((flags & KIND_MASK) == MAT)
+CV_ALWAYS_INLINE int _InputArray::type(int i) const {
+  const int _f = flags;
+  if (i < 0 && CV_IS_COMPILE_TIME_CONSTANT(_f)) {
+    if (_f & FIXED_TYPE) return CV_MAT_TYPE(_f);
+    if ((_f & KIND_MASK) == MAT)
       return static_cast<const Mat*>(getObj())->type();
   }
   return type_(i);
 }
 
-inline int _InputArray::channels(int i) const { return CV_MAT_CN(type(i)); }
+CV_ALWAYS_INLINE int _InputArray::channels(int i) const { return CV_MAT_CN(type(i)); }
 
-inline bool _InputArray::empty() const {
-  if (CV_IS_COMPILE_TIME_CONSTANT(flags)) {
-    const int k = flags & KIND_MASK;
+CV_ALWAYS_INLINE bool _InputArray::empty() const {
+  const int _f = flags;
+  if (CV_IS_COMPILE_TIME_CONSTANT(_f)) {
+    const int k = _f & KIND_MASK;
     if (k == MAT) return static_cast<const Mat*>(getObj())->empty();
     if (k == MATX) return false;
     if (k == STD_VECTOR)
@@ -304,44 +308,48 @@ inline bool _InputArray::empty() const {
   return empty_();
 }
 
-inline int _InputArray::dims(int i) const {
-  if (i < 0 && CV_IS_COMPILE_TIME_CONSTANT(flags)) {
-    const int k = flags & KIND_MASK;
+CV_ALWAYS_INLINE int _InputArray::dims(int i) const {
+  const int _f = flags;
+  if (i < 0 && CV_IS_COMPILE_TIME_CONSTANT(_f)) {
+    const int k = _f & KIND_MASK;
     if (k == MAT) return static_cast<const Mat*>(getObj())->dims;
     if (k == MATX || k == STD_VECTOR) return 2;
   }
   return dims_(i);
 }
 
-inline int _InputArray::rows(int i) const {
-  if (i < 0 && CV_IS_COMPILE_TIME_CONSTANT(flags)) {
-    const int k = flags & KIND_MASK;
+CV_ALWAYS_INLINE int _InputArray::rows(int i) const {
+  const int _f = flags;
+  if (i < 0 && CV_IS_COMPILE_TIME_CONSTANT(_f)) {
+    const int k = _f & KIND_MASK;
     if (k == MAT) return static_cast<const Mat*>(getObj())->rows;
     if (k == MATX) return sz.height;
   }
   return rows_(i);
 }
 
-inline int _InputArray::cols(int i) const {
-  if (i < 0 && CV_IS_COMPILE_TIME_CONSTANT(flags)) {
-    const int k = flags & KIND_MASK;
+CV_ALWAYS_INLINE int _InputArray::cols(int i) const {
+  const int _f = flags;
+  if (i < 0 && CV_IS_COMPILE_TIME_CONSTANT(_f)) {
+    const int k = _f & KIND_MASK;
     if (k == MAT) return static_cast<const Mat*>(getObj())->cols;
     if (k == MATX) return sz.width;
   }
   return cols_(i);
 }
 
-inline Size _InputArray::size(int i) const {
-  if (i < 0 && CV_IS_COMPILE_TIME_CONSTANT(flags)) {
-    const int k = flags & KIND_MASK;
+CV_ALWAYS_INLINE Size _InputArray::size(int i) const {
+  const int _f = flags;
+  if (i < 0 && CV_IS_COMPILE_TIME_CONSTANT(_f)) {
+    const int k = _f & KIND_MASK;
     if (k == MAT) return static_cast<const Mat*>(getObj())->size();
     if (k == MATX) return sz;
   }
   return size_(i);
 }
 
-inline bool _InputArray::isMat() const { return kind() == _InputArray::MAT; }
-inline bool _InputArray::isUMat() const  { return kind() == _InputArray::UMAT; }
+CV_ALWAYS_INLINE bool _InputArray::isMat() const { return kind() == _InputArray::MAT; }
+CV_ALWAYS_INLINE bool _InputArray::isUMat() const  { return kind() == _InputArray::UMAT; }
 inline bool _InputArray::isMatVector() const { return kind() == _InputArray::STD_VECTOR_MAT; }
 inline bool _InputArray::isUMatVector() const  { return kind() == _InputArray::STD_VECTOR_UMAT; }
 inline bool _InputArray::isVecVector() const  { return kind() == _InputArray::STD_VECTOR_VECTOR; }
@@ -355,9 +363,9 @@ inline bool _InputArray::isGpuMatND() const { return kind() == _InputArray::CUDA
 
 ////////////////////////////////////////////////////////////////////////////////////////
 
-inline _OutputArray::_OutputArray() { init(+NONE + ACCESS_WRITE, 0); }
-inline _OutputArray::_OutputArray(int _flags, void* _obj) { init(_flags + ACCESS_WRITE, _obj); }
-inline _OutputArray::_OutputArray(Mat& m) { init(+MAT+ACCESS_WRITE, &m); }
+CV_ALWAYS_INLINE _OutputArray::_OutputArray() { init(+NONE + ACCESS_WRITE, 0); }
+CV_ALWAYS_INLINE _OutputArray::_OutputArray(int _flags, void* _obj) { init(_flags + ACCESS_WRITE, _obj); }
+CV_ALWAYS_INLINE _OutputArray::_OutputArray(Mat& m) { init(+MAT+ACCESS_WRITE, &m); }
 inline _OutputArray::_OutputArray(std::vector<Mat>& vec) { init(+STD_VECTOR_MAT + ACCESS_WRITE, &vec); }
 inline _OutputArray::_OutputArray(UMat& m) { init(+UMAT + ACCESS_WRITE, &m); }
 inline _OutputArray::_OutputArray(std::vector<UMat>& vec) { init(+STD_VECTOR_UMAT + ACCESS_WRITE, &vec); }
@@ -382,7 +390,7 @@ template<typename _Tp> inline
 _OutputArray::_OutputArray(std::vector<Mat_<_Tp> >& vec)
 { init(FIXED_TYPE + STD_VECTOR_MAT + traits::Type<_Tp>::value + ACCESS_WRITE, &vec); }
 
-template<typename _Tp> inline
+template<typename _Tp> CV_ALWAYS_INLINE
 _OutputArray::_OutputArray(Mat_<_Tp>& m)
 { init(FIXED_TYPE + MAT + traits::Type<_Tp>::value + ACCESS_WRITE, &m); }
 
@@ -414,7 +422,7 @@ template<typename _Tp> inline
 _OutputArray::_OutputArray(const std::vector<Mat_<_Tp> >& vec)
 { init(FIXED_TYPE + FIXED_SIZE + STD_VECTOR_MAT + traits::Type<_Tp>::value + ACCESS_WRITE, &vec); }
 
-template<typename _Tp> inline
+template<typename _Tp> CV_ALWAYS_INLINE
 _OutputArray::_OutputArray(const Mat_<_Tp>& m)
 { init(FIXED_TYPE + FIXED_SIZE + MAT + traits::Type<_Tp>::value + ACCESS_WRITE, &m); }
 
@@ -444,7 +452,7 @@ inline _OutputArray::_OutputArray(ogl::Buffer& buf)
 inline _OutputArray::_OutputArray(cuda::HostMem& cuda_mem)
 { init(+CUDA_HOST_MEM + ACCESS_WRITE, &cuda_mem); }
 
-inline _OutputArray::_OutputArray(const Mat& m)
+CV_ALWAYS_INLINE _OutputArray::_OutputArray(const Mat& m)
 { init(FIXED_TYPE + FIXED_SIZE + MAT + ACCESS_WRITE, &m); }
 
 inline _OutputArray::_OutputArray(const std::vector<Mat>& vec)
@@ -512,12 +520,13 @@ std::vector<std::vector<_Tp> >& _OutputArray::getVecVecRef() const
     return *(std::vector<std::vector<_Tp> >*)obj;
 }
 
-inline void _OutputArray::create(Size _sz, int _type, int i,
+CV_ALWAYS_INLINE void _OutputArray::create(Size _sz, int _type, int i,
                                  bool allowTransposed,
                                  _OutputArray::DepthMask fixedDepthMask) const {
+  const int _f = flags;
   if (i < 0 && !allowTransposed && fixedDepthMask == 0 &&
-      CV_IS_COMPILE_TIME_CONSTANT(flags)) {
-    if ((flags & (KIND_MASK | FIXED_SIZE | FIXED_TYPE)) == MAT) {
+      CV_IS_COMPILE_TIME_CONSTANT(_f)) {
+    if (((_f & (KIND_MASK | FIXED_SIZE)) == MAT) && (!(_f & FIXED_TYPE) || (CV_IS_COMPILE_TIME_CONSTANT(_type) && CV_MAT_TYPE(_f) == CV_MAT_TYPE(_type)))) {
       static_cast<Mat*>(getObj())->create(_sz, _type);
       return;
     }
@@ -525,12 +534,13 @@ inline void _OutputArray::create(Size _sz, int _type, int i,
   create_(_sz, _type, i, allowTransposed, fixedDepthMask);
 }
 
-inline void _OutputArray::create(int _rows, int _cols, int _type, int i,
+CV_ALWAYS_INLINE void _OutputArray::create(int _rows, int _cols, int _type, int i,
                                  bool allowTransposed,
                                  _OutputArray::DepthMask fixedDepthMask) const {
+  const int _f = flags;
   if (i < 0 && !allowTransposed && fixedDepthMask == 0 &&
-      CV_IS_COMPILE_TIME_CONSTANT(flags)) {
-    if ((flags & (KIND_MASK | FIXED_SIZE | FIXED_TYPE)) == MAT) {
+      CV_IS_COMPILE_TIME_CONSTANT(_f)) {
+    if (((_f & (KIND_MASK | FIXED_SIZE)) == MAT) && (!(_f & FIXED_TYPE) || (CV_IS_COMPILE_TIME_CONSTANT(_type) && CV_MAT_TYPE(_f) == CV_MAT_TYPE(_type)))) {
       static_cast<Mat*>(getObj())->create(_rows, _cols, _type);
       return;
     }
@@ -542,9 +552,9 @@ inline void _OutputArray::create(int _rows, int _cols, int _type, int i,
 
 ///////////////////////////////////////////////////////////////////////////////////////////
 
-inline _InputOutputArray::_InputOutputArray() { init(0+ACCESS_RW, 0); }
-inline _InputOutputArray::_InputOutputArray(int _flags, void* _obj) { init(_flags+ACCESS_RW, _obj); }
-inline _InputOutputArray::_InputOutputArray(Mat& m) { init(+MAT+ACCESS_RW, &m); }
+CV_ALWAYS_INLINE _InputOutputArray::_InputOutputArray() { init(0+ACCESS_RW, 0); }
+CV_ALWAYS_INLINE _InputOutputArray::_InputOutputArray(int _flags, void* _obj) { init(_flags+ACCESS_RW, _obj); }
+CV_ALWAYS_INLINE _InputOutputArray::_InputOutputArray(Mat& m) { init(+MAT+ACCESS_RW, &m); }
 inline _InputOutputArray::_InputOutputArray(std::vector<Mat>& vec) { init(+STD_VECTOR_MAT+ACCESS_RW, &vec); }
 inline _InputOutputArray::_InputOutputArray(UMat& m) { init(+UMAT+ACCESS_RW, &m); }
 inline _InputOutputArray::_InputOutputArray(std::vector<UMat>& vec) { init(+STD_VECTOR_UMAT+ACCESS_RW, &vec); }
@@ -569,7 +579,7 @@ template<typename _Tp> inline
 _InputOutputArray::_InputOutputArray(std::vector<Mat_<_Tp> >& vec)
 { init(FIXED_TYPE + STD_VECTOR_MAT + traits::Type<_Tp>::value + ACCESS_RW, &vec); }
 
-template<typename _Tp> inline
+template<typename _Tp> CV_ALWAYS_INLINE
 _InputOutputArray::_InputOutputArray(Mat_<_Tp>& m)
 { init(FIXED_TYPE + MAT + traits::Type<_Tp>::value + ACCESS_RW, &m); }
 
@@ -601,7 +611,7 @@ template<typename _Tp> inline
 _InputOutputArray::_InputOutputArray(const std::vector<Mat_<_Tp> >& vec)
 { init(FIXED_TYPE + FIXED_SIZE + STD_VECTOR_MAT + traits::Type<_Tp>::value + ACCESS_RW, &vec); }
 
-template<typename _Tp> inline
+template<typename _Tp> CV_ALWAYS_INLINE
 _InputOutputArray::_InputOutputArray(const Mat_<_Tp>& m)
 { init(FIXED_TYPE + FIXED_SIZE + MAT + traits::Type<_Tp>::value + ACCESS_RW, &m); }
 
@@ -631,7 +641,7 @@ inline _InputOutputArray::_InputOutputArray(ogl::Buffer& buf)
 inline _InputOutputArray::_InputOutputArray(cuda::HostMem& cuda_mem)
 { init(+CUDA_HOST_MEM + ACCESS_RW, &cuda_mem); }
 
-inline _InputOutputArray::_InputOutputArray(const Mat& m)
+CV_ALWAYS_INLINE _InputOutputArray::_InputOutputArray(const Mat& m)
 { init(FIXED_TYPE + FIXED_SIZE + MAT + ACCESS_RW, &m); }
 
 inline _InputOutputArray::_InputOutputArray(const std::vector<Mat>& vec)
@@ -1727,7 +1737,7 @@ Mat_<_Tp>& Mat_<_Tp>::operator = (const Mat& m)
         return (*this = m.reshape(DataType<_Tp>::channels, m.dims, 0));
     }
     CV_Assert(DataType<_Tp>::channels == m.channels() || m.empty());
-    m.convertTo(*this, type());
+    m.convertTo(*this, traits::Type<_Tp>::value);
     return *this;
 }
 
@@ -2158,7 +2168,7 @@ Mat_<_Tp>& Mat_<_Tp>::operator = (Mat&& m)
         return *this;
     }
     CV_DbgAssert(DataType<_Tp>::channels == m.channels());
-    m.convertTo(*this, type());
+    m.convertTo(*this, traits::Type<_Tp>::value);
     return *this;
 }
 
