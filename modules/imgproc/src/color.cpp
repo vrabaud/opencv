@@ -11,153 +11,100 @@ namespace cv
 
 #ifdef HAVE_OPENCL
 
+template <detail::CvtFamily Family>
 static bool ocl_cvtColor( InputArray _src, OutputArray _dst, int code, int dcn )
 {
-    int bidx = swapBlue(code) ? 2 : 0;
-
-    switch (code)
-    {
-    case COLOR_BGR2BGRA: case COLOR_RGB2BGRA: case COLOR_BGRA2BGR:
-    case COLOR_RGBA2BGR: case COLOR_RGB2BGR: case COLOR_BGRA2RGBA:
-    {
+    using F = detail::CvtFamily;
+    CV_UNUSED(_src); CV_UNUSED(_dst); CV_UNUSED(code); CV_UNUSED(dcn);
+    switch (Family) {
+    case F::BGR2BGR_ANY:
+    case F::BGR2BGR_MULTI: {
         bool reverse = !(code == COLOR_BGR2BGRA || code == COLOR_BGRA2BGR);
         return oclCvtColorBGR2BGR(_src, _dst, dcn, reverse);
     }
-    case COLOR_BGR5652BGR: case COLOR_BGR5552BGR: case COLOR_BGR5652RGB: case COLOR_BGR5552RGB:
-    case COLOR_BGR5652BGRA: case COLOR_BGR5552BGRA: case COLOR_BGR5652RGBA: case COLOR_BGR5552RGBA:
-        return oclCvtColor5x52BGR(_src, _dst, dcn, bidx, greenBits(code));
-
-    case COLOR_BGR2BGR565: case COLOR_BGR2BGR555: case COLOR_RGB2BGR565: case COLOR_RGB2BGR555:
-    case COLOR_BGRA2BGR565: case COLOR_BGRA2BGR555: case COLOR_RGBA2BGR565: case COLOR_RGBA2BGR555:
-        return oclCvtColorBGR25x5(_src, _dst, bidx, greenBits(code) );
-
-    case COLOR_BGR5652GRAY: case COLOR_BGR5552GRAY:
+    case F::X5X52BGR:
+        return oclCvtColor5x52BGR(_src, _dst, dcn, swapBlue(code) ? 2 : 0, greenBits(code));
+    case F::BGR25X5:
+        return oclCvtColorBGR25x5(_src, _dst, swapBlue(code) ? 2 : 0, greenBits(code));
+    case F::X5X52GRAY:
         return oclCvtColor5x52Gray(_src, _dst, greenBits(code));
-
-    case COLOR_GRAY2BGR565: case COLOR_GRAY2BGR555:
+    case F::GRAY25X5:
         return oclCvtColorGray25x5(_src, _dst, greenBits(code));
-
-    case COLOR_BGR2GRAY: case COLOR_BGRA2GRAY:
-    case COLOR_RGB2GRAY: case COLOR_RGBA2GRAY:
-        return oclCvtColorBGR2Gray(_src, _dst, bidx);
-
-    case COLOR_GRAY2BGR:
-    case COLOR_GRAY2BGRA:
+    case F::BGR2GRAY:
+        return oclCvtColorBGR2Gray(_src, _dst, swapBlue(code) ? 2 : 0);
+    case F::GRAY2BGR:
         return oclCvtColorGray2BGR(_src, _dst, dcn);
-
-    case COLOR_BGR2YUV:
-    case COLOR_RGB2YUV:
+    case F::BGR2YUV: {
+        int bidx = swapBlue(code) ? 2 : 0;
+        if (code == COLOR_BGR2YCrCb || code == COLOR_RGB2YCrCb)
+            return oclCvtColorBGR2YCrCb(_src, _dst, bidx);
         return oclCvtColorBGR2YUV(_src, _dst, bidx);
-
-    case COLOR_YUV2BGR:
-    case COLOR_YUV2RGB:
+    }
+    case F::YUV2BGR: {
+        int bidx = swapBlue(code) ? 2 : 0;
+        if (code == COLOR_YCrCb2BGR || code == COLOR_YCrCb2RGB)
+            return oclCvtcolorYCrCb2BGR(_src, _dst, dcn, bidx);
         return oclCvtColorYUV2BGR(_src, _dst, dcn, bidx);
-
-    case COLOR_YUV2RGB_NV12: case COLOR_YUV2BGR_NV12: case COLOR_YUV2RGB_NV21: case COLOR_YUV2BGR_NV21:
-    case COLOR_YUV2RGBA_NV12: case COLOR_YUV2BGRA_NV12: case COLOR_YUV2RGBA_NV21: case COLOR_YUV2BGRA_NV21:
-    {
+    }
+    case F::YUV420SP2BGR: {
         int uidx = code == COLOR_YUV2RGBA_NV21 || code == COLOR_YUV2RGB_NV21 ||
                    code == COLOR_YUV2BGRA_NV21 || code == COLOR_YUV2BGR_NV21 ? 1 : 0;
-        return oclCvtColorTwoPlaneYUV2BGR(_src, _dst, dcn, bidx, uidx);
+        return oclCvtColorTwoPlaneYUV2BGR(_src, _dst, dcn, swapBlue(code) ? 2 : 0, uidx);
     }
-    case COLOR_YUV2BGR_YV12: case COLOR_YUV2RGB_YV12: case COLOR_YUV2BGRA_YV12: case COLOR_YUV2RGBA_YV12:
-    case COLOR_YUV2BGR_IYUV: case COLOR_YUV2RGB_IYUV: case COLOR_YUV2BGRA_IYUV: case COLOR_YUV2RGBA_IYUV:
-    {
+    case F::YUV420P2BGR: {
         int uidx = code == COLOR_YUV2BGRA_YV12 || code == COLOR_YUV2BGR_YV12 ||
                    code == COLOR_YUV2RGBA_YV12 || code == COLOR_YUV2RGB_YV12 ? 1 : 0;
-        return oclCvtColorThreePlaneYUV2BGR(_src, _dst, dcn, bidx, uidx);
+        return oclCvtColorThreePlaneYUV2BGR(_src, _dst, dcn, swapBlue(code) ? 2 : 0, uidx);
     }
-    case COLOR_YUV2GRAY_420:
-    {
+    case F::YUV420_2GRAY:
         return oclCvtColorYUV2Gray_420(_src, _dst);
-    }
-    case COLOR_RGB2YUV_YV12: case COLOR_BGR2YUV_YV12: case COLOR_RGBA2YUV_YV12: case COLOR_BGRA2YUV_YV12:
-    case COLOR_RGB2YUV_IYUV: case COLOR_BGR2YUV_IYUV: case COLOR_RGBA2YUV_IYUV: case COLOR_BGRA2YUV_IYUV:
-    {
+    case F::BGR2YUV420P: {
         int uidx = code == COLOR_RGBA2YUV_YV12 || code == COLOR_RGB2YUV_YV12 ||
                    code == COLOR_BGRA2YUV_YV12 || code == COLOR_BGR2YUV_YV12 ? 1 : 0;
-        return oclCvtColorBGR2ThreePlaneYUV(_src, _dst, bidx, uidx );
+        return oclCvtColorBGR2ThreePlaneYUV(_src, _dst, swapBlue(code) ? 2 : 0, uidx);
     }
-    case COLOR_YUV2RGB_UYVY: case COLOR_YUV2BGR_UYVY: case COLOR_YUV2RGBA_UYVY: case COLOR_YUV2BGRA_UYVY:
-    case COLOR_YUV2RGB_YUY2: case COLOR_YUV2BGR_YUY2: case COLOR_YUV2RGB_YVYU: case COLOR_YUV2BGR_YVYU:
-    case COLOR_YUV2RGBA_YUY2: case COLOR_YUV2BGRA_YUY2: case COLOR_YUV2RGBA_YVYU: case COLOR_YUV2BGRA_YVYU:
-    {
-        int yidx = (code==COLOR_YUV2RGB_UYVY || code==COLOR_YUV2RGBA_UYVY ||
-                    code==COLOR_YUV2BGR_UYVY || code==COLOR_YUV2BGRA_UYVY) ? 1 : 0;
-        int uidx = (code==COLOR_YUV2RGB_YVYU || code==COLOR_YUV2RGBA_YVYU ||
-                    code==COLOR_YUV2BGR_YVYU || code==COLOR_YUV2BGRA_YVYU) ? 2 : 0;
+    case F::YUV422_2BGR: {
+        int yidx = (code == COLOR_YUV2RGB_UYVY || code == COLOR_YUV2RGBA_UYVY ||
+                    code == COLOR_YUV2BGR_UYVY || code == COLOR_YUV2BGRA_UYVY) ? 1 : 0;
+        int uidx = (code == COLOR_YUV2RGB_YVYU || code == COLOR_YUV2RGBA_YVYU ||
+                    code == COLOR_YUV2BGR_YVYU || code == COLOR_YUV2BGRA_YVYU) ? 2 : 0;
         uidx = 1 - yidx + uidx;
-
-        return oclCvtColorOnePlaneYUV2BGR(_src, _dst, dcn, bidx, uidx, yidx);
+        return oclCvtColorOnePlaneYUV2BGR(_src, _dst, dcn, swapBlue(code) ? 2 : 0, uidx, yidx);
     }
-    case COLOR_RGB2YUV_UYVY: case COLOR_BGR2YUV_UYVY: case COLOR_RGBA2YUV_UYVY: case COLOR_BGRA2YUV_UYVY:
-    case COLOR_RGB2YUV_YUY2: case COLOR_BGR2YUV_YUY2: case COLOR_RGB2YUV_YVYU: case COLOR_BGR2YUV_YVYU:
-    case COLOR_RGBA2YUV_YUY2: case COLOR_BGRA2YUV_YUY2: case COLOR_RGBA2YUV_YVYU: case COLOR_BGRA2YUV_YVYU:
-    {
-        int yidx = (code==COLOR_RGB2YUV_UYVY || code==COLOR_RGBA2YUV_UYVY ||
-                    code==COLOR_BGR2YUV_UYVY || code==COLOR_BGRA2YUV_UYVY) ? 1 : 0;
-        int uidx = (code==COLOR_RGB2YUV_YVYU || code==COLOR_RGBA2YUV_YVYU ||
-                    code==COLOR_BGR2YUV_YVYU || code==COLOR_BGRA2YUV_YVYU) ? 2 : 0;
+    case F::BGR2YUV422: {
+        int yidx = (code == COLOR_RGB2YUV_UYVY || code == COLOR_RGBA2YUV_UYVY ||
+                    code == COLOR_BGR2YUV_UYVY || code == COLOR_BGRA2YUV_UYVY) ? 1 : 0;
+        int uidx = (code == COLOR_RGB2YUV_YVYU || code == COLOR_RGBA2YUV_YVYU ||
+                    code == COLOR_BGR2YUV_YVYU || code == COLOR_BGRA2YUV_YVYU) ? 2 : 0;
         uidx = 1 - yidx + uidx;
-
-        bool res = oclCvtColorOnePlaneBGR2YUV(_src, _dst, dcn, bidx, uidx, yidx);
-
-        return res;
+        return oclCvtColorOnePlaneBGR2YUV(_src, _dst, dcn, swapBlue(code) ? 2 : 0, uidx, yidx);
     }
-    case COLOR_BGR2YCrCb:
-    case COLOR_RGB2YCrCb:
-        return oclCvtColorBGR2YCrCb(_src, _dst, bidx);
-
-    case COLOR_YCrCb2BGR:
-    case COLOR_YCrCb2RGB:
-        return oclCvtcolorYCrCb2BGR(_src, _dst, dcn, bidx);
-
-    case COLOR_BGR2XYZ:
-    case COLOR_RGB2XYZ:
-        return oclCvtColorBGR2XYZ(_src, _dst, bidx);
-
-    case COLOR_XYZ2BGR:
-    case COLOR_XYZ2RGB:
-        return oclCvtColorXYZ2BGR(_src, _dst, dcn, bidx);
-
-    case COLOR_BGR2HSV: case COLOR_BGR2HSV_FULL:
-    case COLOR_RGB2HSV: case COLOR_RGB2HSV_FULL:
-        return oclCvtColorBGR2HSV(_src, _dst, bidx, isFullRangeHSV(code));
-
-    case COLOR_BGR2HLS: case COLOR_BGR2HLS_FULL:
-    case COLOR_RGB2HLS: case COLOR_RGB2HLS_FULL:
-        return oclCvtColorBGR2HLS(_src, _dst, bidx, isFullRangeHSV(code));
-
-    case COLOR_HSV2BGR: case COLOR_HSV2BGR_FULL:
-    case COLOR_HSV2RGB: case COLOR_HSV2RGB_FULL:
-        return oclCvtColorHSV2BGR(_src, _dst, dcn, bidx, isFullRangeHSV(code));
-
-    case COLOR_HLS2BGR: case COLOR_HLS2BGR_FULL:
-    case COLOR_HLS2RGB: case COLOR_HLS2RGB_FULL:
-        return oclCvtColorHLS2BGR(_src, _dst, dcn, bidx, isFullRangeHSV(code));
-
-    case COLOR_RGBA2mRGBA:
+    case F::BGR2XYZ:
+        return oclCvtColorBGR2XYZ(_src, _dst, swapBlue(code) ? 2 : 0);
+    case F::XYZ2BGR:
+        return oclCvtColorXYZ2BGR(_src, _dst, dcn, swapBlue(code) ? 2 : 0);
+    case F::BGR2HSV:
+        return oclCvtColorBGR2HSV(_src, _dst, swapBlue(code) ? 2 : 0, isFullRangeHSV(code));
+    case F::BGR2HLS:
+        return oclCvtColorBGR2HLS(_src, _dst, swapBlue(code) ? 2 : 0, isFullRangeHSV(code));
+    case F::HSV2BGR:
+        return oclCvtColorHSV2BGR(_src, _dst, dcn, swapBlue(code) ? 2 : 0, isFullRangeHSV(code));
+    case F::HLS2BGR:
+        return oclCvtColorHLS2BGR(_src, _dst, dcn, swapBlue(code) ? 2 : 0, isFullRangeHSV(code));
+    case F::RGBA2MRGBA:
         return oclCvtColorRGBA2mRGBA(_src, _dst);
-
-    case COLOR_mRGBA2RGBA:
+    case F::MRGBA2RGBA:
         return oclCvtColormRGBA2RGBA(_src, _dst);
-
-    case COLOR_BGR2Lab: case COLOR_LBGR2Lab:
-    case COLOR_RGB2Lab: case COLOR_LRGB2Lab:
-        return oclCvtColorBGR2Lab(_src, _dst, bidx, is_sRGB(code));
-
-    case COLOR_BGR2Luv: case COLOR_LBGR2Luv:
-    case COLOR_RGB2Luv: case COLOR_LRGB2Luv:
-        return oclCvtColorBGR2Luv(_src, _dst, bidx, is_sRGB(code));
-
-    case COLOR_Lab2BGR: case COLOR_Lab2LBGR:
-    case COLOR_Lab2RGB: case COLOR_Lab2LRGB:
-        return oclCvtColorLab2BGR(_src, _dst, dcn, bidx, is_sRGB(code));
-
-    case COLOR_Luv2BGR: case COLOR_Luv2LBGR:
-    case COLOR_Luv2RGB: case COLOR_Luv2LRGB:
-        return oclCvtColorLuv2BGR(_src, _dst, dcn, bidx, is_sRGB(code));
-
+    case F::BGR2LAB:
+        return oclCvtColorBGR2Lab(_src, _dst, swapBlue(code) ? 2 : 0, is_sRGB(code));
+    case F::BGR2LUV:
+        return oclCvtColorBGR2Luv(_src, _dst, swapBlue(code) ? 2 : 0, is_sRGB(code));
+    case F::LAB2BGR:
+        return oclCvtColorLab2BGR(_src, _dst, dcn, swapBlue(code) ? 2 : 0, is_sRGB(code));
+    case F::LUV2BGR:
+        if (CV_MAT_DEPTH(_src.type()) == CV_8U && (code == COLOR_Luv2BGR || code == COLOR_Luv2RGB))
+            return false;
+        return oclCvtColorLuv2BGR(_src, _dst, dcn, swapBlue(code) ? 2 : 0, is_sRGB(code));
     default:
         return false;
     }
@@ -189,210 +136,164 @@ void cvtColorTwoPlane( InputArray _ysrc, InputArray _uvsrc, OutputArray _dst, in
 //                                   The main function                                  //
 //////////////////////////////////////////////////////////////////////////////////////////
 
-void cvtColor( InputArray _src, OutputArray _dst, int code, int dcn, AlgorithmHint hint)
-{
-    CV_INSTRUMENT_REGION();
+namespace detail {
 
+static void cvtColorPrep_(InputArray _src, int code, int& dcn, AlgorithmHint& hint)
+{
     if (hint == cv::ALGO_HINT_DEFAULT)
         hint = cv::getDefaultAlgorithmHint();
-
     CV_Assert(!_src.empty());
+    if (dcn <= 0)
+        dcn = dstChannels(code);
+}
 
-    if(dcn <= 0)
-            dcn = dstChannels(code);
+template <CvtFamily Family>
+void cvtColor(InputArray _src, OutputArray _dst, int code, int dcn, AlgorithmHint hint)
+{
+    CV_INSTRUMENT_REGION();
+    cvtColorPrep_(_src, code, dcn, hint);
 
-    CV_OCL_RUN( _src.dims() <= 2 && _dst.isUMat() &&
-                !(CV_MAT_DEPTH(_src.type()) == CV_8U && (code == COLOR_Luv2BGR || code == COLOR_Luv2RGB)),
-                ocl_cvtColor(_src, _dst, code, dcn) )
+    CV_OCL_RUN( _src.dims() <= 2 && _dst.isUMat(),
+                ocl_cvtColor<Family>(_src, _dst, code, dcn) )
 
-    switch( code )
-    {
-        case COLOR_BGR2BGRA: case COLOR_RGB2BGRA: case COLOR_BGRA2BGR:
-        case COLOR_RGBA2BGR: case COLOR_RGB2BGR:  case COLOR_BGRA2RGBA:
-            if(_src.channels() == 1)
-                cvtColorGray2BGR(_src, _dst, dcn);
-            else
-                cvtColorBGR2BGR(_src, _dst, dcn, swapBlue(code));
-            break;
-
-        case COLOR_BGR2BGR565:  case COLOR_BGR2BGR555: case COLOR_BGRA2BGR565: case COLOR_BGRA2BGR555:
-        case COLOR_RGB2BGR565:  case COLOR_RGB2BGR555: case COLOR_RGBA2BGR565: case COLOR_RGBA2BGR555:
-            cvtColorBGR25x5(_src, _dst, swapBlue(code), greenBits(code));
-            break;
-
-        case COLOR_BGR5652BGR:  case COLOR_BGR5552BGR: case COLOR_BGR5652BGRA: case COLOR_BGR5552BGRA:
-        case COLOR_BGR5652RGB:  case COLOR_BGR5552RGB: case COLOR_BGR5652RGBA: case COLOR_BGR5552RGBA:
-            cvtColor5x52BGR(_src, _dst, dcn, swapBlue(code), greenBits(code));
-            break;
-
-        case COLOR_BGR2GRAY: case COLOR_BGRA2GRAY:
-        case COLOR_RGB2GRAY: case COLOR_RGBA2GRAY:
-            cvtColorBGR2Gray(_src, _dst, swapBlue(code));
-            break;
-
-        case COLOR_BGR5652GRAY:
-        case COLOR_BGR5552GRAY:
-            cvtColor5x52Gray(_src, _dst, greenBits(code));
-            break;
-
-        case COLOR_GRAY2BGR:
-        case COLOR_GRAY2BGRA:
-            cvtColorGray2BGR(_src, _dst, dcn);
-            break;
-
-        case COLOR_GRAY2BGR565:
-        case COLOR_GRAY2BGR555:
-            cvtColorGray25x5(_src, _dst, greenBits(code));
-            break;
-
-        case COLOR_BGR2YCrCb: case COLOR_RGB2YCrCb:
-        case COLOR_BGR2YUV:   case COLOR_RGB2YUV:
-            cvtColorBGR2YUV(_src, _dst, hint, swapBlue(code), code == COLOR_BGR2YCrCb || code == COLOR_RGB2YCrCb);
-            break;
-
-        case COLOR_YCrCb2BGR: case COLOR_YCrCb2RGB:
-        case COLOR_YUV2BGR:   case COLOR_YUV2RGB:
-            cvtColorYUV2BGR(_src, _dst, hint, dcn, swapBlue(code), code == COLOR_YCrCb2BGR || code == COLOR_YCrCb2RGB);
-            break;
-
-        case COLOR_BGR2XYZ:
-        case COLOR_RGB2XYZ:
-            cvtColorBGR2XYZ(_src, _dst, swapBlue(code));
-            break;
-
-        case COLOR_XYZ2BGR:
-        case COLOR_XYZ2RGB:
-            cvtColorXYZ2BGR(_src, _dst, dcn, swapBlue(code));
-            break;
-
-        case COLOR_BGR2Oklab:
-        case COLOR_RGB2Oklab:
-            cvtColorBGR2Oklab(_src, _dst, swapBlue(code));
-            break;
-
-        case COLOR_Oklab2BGR:
-        case COLOR_Oklab2RGB:
-            cvtColorOklab2BGR(_src, _dst, dcn, swapBlue(code));
-            break;
-
-        case COLOR_BGR2HSV: case COLOR_BGR2HSV_FULL:
-        case COLOR_RGB2HSV: case COLOR_RGB2HSV_FULL:
-            cvtColorBGR2HSV(_src, _dst, swapBlue(code), isFullRangeHSV(code));
-            break;
-
-        case COLOR_BGR2HLS: case COLOR_BGR2HLS_FULL:
-        case COLOR_RGB2HLS: case COLOR_RGB2HLS_FULL:
-            cvtColorBGR2HLS(_src, _dst, swapBlue(code), isFullRangeHSV(code));
-            break;
-
-        case COLOR_HSV2BGR: case COLOR_HSV2BGR_FULL:
-        case COLOR_HSV2RGB: case COLOR_HSV2RGB_FULL:
-            cvtColorHSV2BGR(_src, _dst, dcn, swapBlue(code), isFullRangeHSV(code));
-            break;
-
-        case COLOR_HLS2BGR: case COLOR_HLS2BGR_FULL:
-        case COLOR_HLS2RGB: case COLOR_HLS2RGB_FULL:
-            cvtColorHLS2BGR(_src, _dst, dcn, swapBlue(code), isFullRangeHSV(code));
-            break;
-
-        case COLOR_BGR2Lab: case COLOR_LBGR2Lab:
-        case COLOR_RGB2Lab: case COLOR_LRGB2Lab:
-            cvtColorBGR2Lab(_src, _dst, swapBlue(code), is_sRGB(code));
-            break;
-
-        case COLOR_BGR2Luv: case COLOR_LBGR2Luv:
-        case COLOR_RGB2Luv: case COLOR_LRGB2Luv:
-            cvtColorBGR2Luv(_src, _dst, swapBlue(code), is_sRGB(code));
-            break;
-
-        case COLOR_Lab2BGR: case COLOR_Lab2LBGR:
-        case COLOR_Lab2RGB: case COLOR_Lab2LRGB:
-            cvtColorLab2BGR(_src, _dst, dcn, swapBlue(code), is_sRGB(code));
-            break;
-
-        case COLOR_Luv2BGR: case COLOR_Luv2LBGR:
-        case COLOR_Luv2RGB: case COLOR_Luv2LRGB:
-            cvtColorLuv2BGR(_src, _dst, dcn, swapBlue(code), is_sRGB(code));
-            break;
-
-        case COLOR_BayerBG2GRAY: case COLOR_BayerGB2GRAY: case COLOR_BayerRG2GRAY: case COLOR_BayerGR2GRAY:
-        case COLOR_BayerBG2BGR: case COLOR_BayerGB2BGR: case COLOR_BayerRG2BGR: case COLOR_BayerGR2BGR:
-        case COLOR_BayerBG2BGR_VNG: case COLOR_BayerGB2BGR_VNG: case COLOR_BayerRG2BGR_VNG: case COLOR_BayerGR2BGR_VNG:
-        case COLOR_BayerBG2BGR_EA: case COLOR_BayerGB2BGR_EA: case COLOR_BayerRG2BGR_EA: case COLOR_BayerGR2BGR_EA:
-        case COLOR_BayerBG2BGRA: case COLOR_BayerGB2BGRA: case COLOR_BayerRG2BGRA: case COLOR_BayerGR2BGRA:
-            {
-                Mat src;
-                if (_src.getObj() == _dst.getObj()) // inplace processing (#6653)
-                    _src.copyTo(src);
-                else
-                    src = _src.getMat();
-                demosaicing(src, _dst, code, dcn);
-                break;
-            }
-
-        case COLOR_YUV2BGR_NV21:  case COLOR_YUV2RGB_NV21:  case COLOR_YUV2BGR_NV12:  case COLOR_YUV2RGB_NV12:
-        case COLOR_YUV2BGRA_NV21: case COLOR_YUV2RGBA_NV21: case COLOR_YUV2BGRA_NV12: case COLOR_YUV2RGBA_NV12:
-            // http://www.fourcc.org/yuv.php#NV21 == yuv420sp -> a plane of 8 bit Y samples followed by an interleaved V/U plane containing 8 bit 2x2 subsampled chroma samples
-            // http://www.fourcc.org/yuv.php#NV12 -> a plane of 8 bit Y samples followed by an interleaved U/V plane containing 8 bit 2x2 subsampled colour difference samples
-            cvtColorTwoPlaneYUV2BGR(_src, _dst, hint, dcn, swapBlue(code), uIndex(code));
-            break;
-
-        case COLOR_YUV2BGR_YV12: case COLOR_YUV2RGB_YV12: case COLOR_YUV2BGRA_YV12: case COLOR_YUV2RGBA_YV12:
-        case COLOR_YUV2BGR_IYUV: case COLOR_YUV2RGB_IYUV: case COLOR_YUV2BGRA_IYUV: case COLOR_YUV2RGBA_IYUV:
-            //http://www.fourcc.org/yuv.php#YV12 == yuv420p -> It comprises an NxM Y plane followed by (N/2)x(M/2) V and U planes.
-            //http://www.fourcc.org/yuv.php#IYUV == I420 -> It comprises an NxN Y plane followed by (N/2)x(N/2) U and V planes
-            cvtColorThreePlaneYUV2BGR(_src, _dst, hint, dcn, swapBlue(code), uIndex(code));
-            break;
-
-        case COLOR_YUV2GRAY_420:
-            cvtColorYUV2Gray_420(_src, _dst);
-            break;
-
-        case COLOR_RGB2YUV_YV12: case COLOR_BGR2YUV_YV12: case COLOR_RGBA2YUV_YV12: case COLOR_BGRA2YUV_YV12:
-        case COLOR_RGB2YUV_IYUV: case COLOR_BGR2YUV_IYUV: case COLOR_RGBA2YUV_IYUV: case COLOR_BGRA2YUV_IYUV:
-            cvtColorBGR2ThreePlaneYUV(_src, _dst, hint, swapBlue(code), uIndex(code));
-            break;
-
-        case COLOR_YUV2RGB_UYVY: case COLOR_YUV2BGR_UYVY: case COLOR_YUV2RGBA_UYVY: case COLOR_YUV2BGRA_UYVY:
-        case COLOR_YUV2RGB_YUY2: case COLOR_YUV2BGR_YUY2: case COLOR_YUV2RGB_YVYU: case COLOR_YUV2BGR_YVYU:
-        case COLOR_YUV2RGBA_YUY2: case COLOR_YUV2BGRA_YUY2: case COLOR_YUV2RGBA_YVYU: case COLOR_YUV2BGRA_YVYU:
-            //http://www.fourcc.org/yuv.php#UYVY
-            //http://www.fourcc.org/yuv.php#YUY2
-            //http://www.fourcc.org/yuv.php#YVYU
-            {
-                int ycn  = (code==COLOR_YUV2RGB_UYVY || code==COLOR_YUV2BGR_UYVY ||
-                            code==COLOR_YUV2RGBA_UYVY || code==COLOR_YUV2BGRA_UYVY) ? 1 : 0;
-                cvtColorOnePlaneYUV2BGR(_src, _dst, hint, dcn, swapBlue(code), uIndex(code), ycn);
-                break;
-            }
-
-        case COLOR_RGB2YUV_UYVY: case COLOR_BGR2YUV_UYVY: case COLOR_RGBA2YUV_UYVY: case COLOR_BGRA2YUV_UYVY:
-        case COLOR_RGB2YUV_YUY2: case COLOR_BGR2YUV_YUY2: case COLOR_RGB2YUV_YVYU: case COLOR_BGR2YUV_YVYU:
-        case COLOR_RGBA2YUV_YUY2: case COLOR_BGRA2YUV_YUY2: case COLOR_RGBA2YUV_YVYU: case COLOR_BGRA2YUV_YVYU:
-            //http://www.fourcc.org/yuv.php#UYVY
-            //http://www.fourcc.org/yuv.php#YUY2
-            //http://www.fourcc.org/yuv.php#YVYU
-            {
-                int ycn  = (code==COLOR_RGB2YUV_UYVY ||  code==COLOR_BGR2YUV_UYVY ||
-                            code==COLOR_RGBA2YUV_UYVY || code==COLOR_BGRA2YUV_UYVY) ? 1 : 0;
-                cvtColorOnePlaneBGR2YUV(_src, _dst, hint, swapBlue(code), uIndex(code), ycn);
-                break;
-            }
-
-        case COLOR_YUV2GRAY_UYVY:
-        case COLOR_YUV2GRAY_YUY2:
-            cvtColorYUV2Gray_ch(_src, _dst, code == COLOR_YUV2GRAY_UYVY ? 1 : 0);
-            break;
-
-        case COLOR_RGBA2mRGBA:
-            cvtColorRGBA2mRGBA(_src, _dst);
-            break;
-
-        case COLOR_mRGBA2RGBA:
-            cvtColormRGBA2RGBA(_src, _dst);
-            break;
-        default:
-            CV_Error( cv::Error::StsBadFlag, "Unknown/unsupported color conversion code" );
+    switch (Family) {
+    case CvtFamily::BGR2BGR_ANY:
+        if (_src.channels() == 1) cvtColorGray2BGR(_src, _dst, dcn);
+        else cvtColorBGR2BGR(_src, _dst, dcn, swapBlue(code));
+        break;
+    case CvtFamily::BGR2BGR_MULTI:
+        cvtColorBGR2BGR(_src, _dst, dcn, swapBlue(code));
+        break;
+    case CvtFamily::BGR25X5:
+        cvtColorBGR25x5(_src, _dst, swapBlue(code), greenBits(code));
+        break;
+    case CvtFamily::X5X52BGR:
+        cvtColor5x52BGR(_src, _dst, dcn, swapBlue(code), greenBits(code));
+        break;
+    case CvtFamily::BGR2GRAY:
+        cvtColorBGR2Gray(_src, _dst, swapBlue(code));
+        break;
+    case CvtFamily::X5X52GRAY:
+        cvtColor5x52Gray(_src, _dst, greenBits(code));
+        break;
+    case CvtFamily::GRAY2BGR:
+        cvtColorGray2BGR(_src, _dst, dcn);
+        break;
+    case CvtFamily::GRAY25X5:
+        cvtColorGray25x5(_src, _dst, greenBits(code));
+        break;
+    case CvtFamily::BGR2YUV:
+        cvtColorBGR2YUV(_src, _dst, hint, swapBlue(code),
+                        code == COLOR_BGR2YCrCb || code == COLOR_RGB2YCrCb);
+        break;
+    case CvtFamily::YUV2BGR:
+        cvtColorYUV2BGR(_src, _dst, hint, dcn, swapBlue(code),
+                        code == COLOR_YCrCb2BGR || code == COLOR_YCrCb2RGB);
+        break;
+    case CvtFamily::BGR2XYZ:
+        cvtColorBGR2XYZ(_src, _dst, swapBlue(code));
+        break;
+    case CvtFamily::XYZ2BGR:
+        cvtColorXYZ2BGR(_src, _dst, dcn, swapBlue(code));
+        break;
+    case CvtFamily::BGR2OKLAB:
+        cvtColorBGR2Oklab(_src, _dst, swapBlue(code));
+        break;
+    case CvtFamily::OKLAB2BGR:
+        cvtColorOklab2BGR(_src, _dst, dcn, swapBlue(code));
+        break;
+    case CvtFamily::BGR2HSV:
+        cvtColorBGR2HSV(_src, _dst, swapBlue(code), isFullRangeHSV(code));
+        break;
+    case CvtFamily::BGR2HLS:
+        cvtColorBGR2HLS(_src, _dst, swapBlue(code), isFullRangeHSV(code));
+        break;
+    case CvtFamily::HSV2BGR:
+        cvtColorHSV2BGR(_src, _dst, dcn, swapBlue(code), isFullRangeHSV(code));
+        break;
+    case CvtFamily::HLS2BGR:
+        cvtColorHLS2BGR(_src, _dst, dcn, swapBlue(code), isFullRangeHSV(code));
+        break;
+    case CvtFamily::BGR2LAB:
+        cvtColorBGR2Lab(_src, _dst, swapBlue(code), is_sRGB(code));
+        break;
+    case CvtFamily::BGR2LUV:
+        cvtColorBGR2Luv(_src, _dst, swapBlue(code), is_sRGB(code));
+        break;
+    case CvtFamily::LAB2BGR:
+        cvtColorLab2BGR(_src, _dst, dcn, swapBlue(code), is_sRGB(code));
+        break;
+    case CvtFamily::LUV2BGR:
+        cvtColorLuv2BGR(_src, _dst, dcn, swapBlue(code), is_sRGB(code));
+        break;
+    case CvtFamily::BAYER: {
+        Mat src;
+        if (_src.getObj() == _dst.getObj()) // inplace processing (#6653)
+            _src.copyTo(src);
+        else
+            src = _src.getMat();
+        demosaicing(src, _dst, code, dcn);
+        break;
     }
+    case CvtFamily::YUV420SP2BGR:
+        cvtColorTwoPlaneYUV2BGR(_src, _dst, hint, dcn, swapBlue(code), uIndex(code));
+        break;
+    case CvtFamily::YUV420P2BGR:
+        cvtColorThreePlaneYUV2BGR(_src, _dst, hint, dcn, swapBlue(code), uIndex(code));
+        break;
+    case CvtFamily::YUV420_2GRAY:
+        cvtColorYUV2Gray_420(_src, _dst);
+        break;
+    case CvtFamily::BGR2YUV420P:
+        cvtColorBGR2ThreePlaneYUV(_src, _dst, hint, swapBlue(code), uIndex(code));
+        break;
+    case CvtFamily::YUV422_2BGR: {
+        int ycn = (code == COLOR_YUV2RGB_UYVY || code == COLOR_YUV2BGR_UYVY ||
+                   code == COLOR_YUV2RGBA_UYVY || code == COLOR_YUV2BGRA_UYVY) ? 1 : 0;
+        cvtColorOnePlaneYUV2BGR(_src, _dst, hint, dcn, swapBlue(code), uIndex(code), ycn);
+        break;
+    }
+    case CvtFamily::BGR2YUV422: {
+        int ycn = (code == COLOR_RGB2YUV_UYVY || code == COLOR_BGR2YUV_UYVY ||
+                   code == COLOR_RGBA2YUV_UYVY || code == COLOR_BGRA2YUV_UYVY) ? 1 : 0;
+        cvtColorOnePlaneBGR2YUV(_src, _dst, hint, swapBlue(code), uIndex(code), ycn);
+        break;
+    }
+    case CvtFamily::YUV422_2GRAY:
+        cvtColorYUV2Gray_ch(_src, _dst, code == COLOR_YUV2GRAY_UYVY ? 1 : 0);
+        break;
+    case CvtFamily::RGBA2MRGBA:
+        cvtColorRGBA2mRGBA(_src, _dst);
+        break;
+    case CvtFamily::MRGBA2RGBA:
+        cvtColormRGBA2RGBA(_src, _dst);
+        break;
+    default:
+        break;
+    }
+}
+
+template <int... Is, typename Fn>
+static bool dispatchCvtFamily_(int fam, std::integer_sequence<int, Is...>, Fn&& fn)
+{
+    bool matched = false;
+    (void)((fam == Is ? (fn(std::integral_constant<int, Is>{}), matched = true) : false) || ...);
+    return matched;
+}
+
+} // namespace detail
+
+void cvtColor( InputArray _src, OutputArray _dst, int code, int dcn, AlgorithmHint hint )
+{
+    const int fam = static_cast<int>(detail::cvtColorFamily(code, -1));
+    if (fam >= 0 && detail::dispatchCvtFamily_(
+            fam, std::make_integer_sequence<int, static_cast<int>(detail::CvtFamily::Count)>{},
+            [&](auto f) {
+                detail::cvtColor<static_cast<detail::CvtFamily>(decltype(f)::value)>(_src, _dst, code, dcn, hint);
+            })) {
+        return;
+    }
+    CV_Assert(!_src.empty());
+    CV_Error( cv::Error::StsBadFlag, "Unknown/unsupported color conversion code" );
 }
 } //namespace cv

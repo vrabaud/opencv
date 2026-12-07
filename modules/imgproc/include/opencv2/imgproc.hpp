@@ -4845,6 +4845,241 @@ Point LineIterator::pos() const
 
 //! @} imgproc
 
+namespace detail {
+
+enum class CvtFamily : int {
+  BGR2BGR_ANY = 0,
+  BGR2BGR_MULTI = 1,
+  BGR25X5 = 2,
+  X5X52BGR = 3,
+  BGR2GRAY = 4,
+  X5X52GRAY = 5,
+  GRAY2BGR = 6,
+  GRAY25X5 = 7,
+  BGR2YUV = 8,
+  YUV2BGR = 9,
+  BGR2XYZ = 10,
+  XYZ2BGR = 11,
+  BGR2OKLAB = 12,
+  OKLAB2BGR = 13,
+  BGR2HSV = 14,
+  BGR2HLS = 15,
+  HSV2BGR = 16,
+  HLS2BGR = 17,
+  BGR2LAB = 18,
+  BGR2LUV = 19,
+  LAB2BGR = 20,
+  LUV2BGR = 21,
+  BAYER = 22,
+  YUV420SP2BGR = 23,
+  YUV420P2BGR = 24,
+  YUV420_2GRAY = 25,
+  BGR2YUV420P = 26,
+  YUV422_2BGR = 27,
+  BGR2YUV422 = 28,
+  YUV422_2GRAY = 29,
+  RGBA2MRGBA = 30,
+  MRGBA2RGBA = 31,
+  Count = 32,
+  Unknown = -1,
+};
+
+constexpr CV_ALWAYS_INLINE CvtFamily cvtColorFamily(int code, int staticCn) {
+  switch (code) {
+    case COLOR_BGR2BGRA:
+    case COLOR_RGB2BGRA:
+    case COLOR_BGRA2BGR:
+    case COLOR_RGBA2BGR:
+    case COLOR_RGB2BGR:
+    case COLOR_BGRA2RGBA:
+      return staticCn == 1
+                 ? CvtFamily::GRAY2BGR
+                 : (staticCn > 1 ? CvtFamily::BGR2BGR_MULTI
+                                 : CvtFamily::BGR2BGR_ANY);
+    case COLOR_BGR2BGR565:
+    case COLOR_BGR2BGR555:
+    case COLOR_BGRA2BGR565:
+    case COLOR_BGRA2BGR555:
+    case COLOR_RGB2BGR565:
+    case COLOR_RGB2BGR555:
+    case COLOR_RGBA2BGR565:
+    case COLOR_RGBA2BGR555:
+      return CvtFamily::BGR25X5;
+    case COLOR_BGR5652BGR:
+    case COLOR_BGR5552BGR:
+    case COLOR_BGR5652BGRA:
+    case COLOR_BGR5552BGRA:
+    case COLOR_BGR5652RGB:
+    case COLOR_BGR5552RGB:
+    case COLOR_BGR5652RGBA:
+    case COLOR_BGR5552RGBA:
+      return CvtFamily::X5X52BGR;
+    case COLOR_BGR2GRAY:
+    case COLOR_BGRA2GRAY:
+    case COLOR_RGB2GRAY:
+    case COLOR_RGBA2GRAY:
+      return CvtFamily::BGR2GRAY;
+    case COLOR_BGR5652GRAY:
+    case COLOR_BGR5552GRAY:
+      return CvtFamily::X5X52GRAY;
+    case COLOR_GRAY2BGR:
+    case COLOR_GRAY2BGRA:
+      return CvtFamily::GRAY2BGR;
+    case COLOR_GRAY2BGR565:
+    case COLOR_GRAY2BGR555:
+      return CvtFamily::GRAY25X5;
+    case COLOR_BGR2YCrCb:
+    case COLOR_RGB2YCrCb:
+    case COLOR_BGR2YUV:
+    case COLOR_RGB2YUV:
+      return CvtFamily::BGR2YUV;
+    case COLOR_YCrCb2BGR:
+    case COLOR_YCrCb2RGB:
+    case COLOR_YUV2BGR:
+    case COLOR_YUV2RGB:
+      return CvtFamily::YUV2BGR;
+    case COLOR_BGR2XYZ:
+    case COLOR_RGB2XYZ:
+      return CvtFamily::BGR2XYZ;
+    case COLOR_XYZ2BGR:
+    case COLOR_XYZ2RGB:
+      return CvtFamily::XYZ2BGR;
+    case COLOR_BGR2Oklab:
+    case COLOR_RGB2Oklab:
+      return CvtFamily::BGR2OKLAB;
+    case COLOR_Oklab2BGR:
+    case COLOR_Oklab2RGB:
+      return CvtFamily::OKLAB2BGR;
+    case COLOR_BGR2HSV:
+    case COLOR_BGR2HSV_FULL:
+    case COLOR_RGB2HSV:
+    case COLOR_RGB2HSV_FULL:
+      return CvtFamily::BGR2HSV;
+    case COLOR_BGR2HLS:
+    case COLOR_BGR2HLS_FULL:
+    case COLOR_RGB2HLS:
+    case COLOR_RGB2HLS_FULL:
+      return CvtFamily::BGR2HLS;
+    case COLOR_HSV2BGR:
+    case COLOR_HSV2BGR_FULL:
+    case COLOR_HSV2RGB:
+    case COLOR_HSV2RGB_FULL:
+      return CvtFamily::HSV2BGR;
+    case COLOR_HLS2BGR:
+    case COLOR_HLS2BGR_FULL:
+    case COLOR_HLS2RGB:
+    case COLOR_HLS2RGB_FULL:
+      return CvtFamily::HLS2BGR;
+    case COLOR_BGR2Lab:
+    case COLOR_LBGR2Lab:
+    case COLOR_RGB2Lab:
+    case COLOR_LRGB2Lab:
+      return CvtFamily::BGR2LAB;
+    case COLOR_BGR2Luv:
+    case COLOR_LBGR2Luv:
+    case COLOR_RGB2Luv:
+    case COLOR_LRGB2Luv:
+      return CvtFamily::BGR2LUV;
+    case COLOR_Lab2BGR:
+    case COLOR_Lab2LBGR:
+    case COLOR_Lab2RGB:
+    case COLOR_Lab2LRGB:
+      return CvtFamily::LAB2BGR;
+    case COLOR_Luv2BGR:
+    case COLOR_Luv2LBGR:
+    case COLOR_Luv2RGB:
+    case COLOR_Luv2LRGB:
+      return CvtFamily::LUV2BGR;
+    case COLOR_BayerBG2GRAY:
+    case COLOR_BayerGB2GRAY:
+    case COLOR_BayerRG2GRAY:
+    case COLOR_BayerGR2GRAY:
+    case COLOR_BayerBG2BGR:
+    case COLOR_BayerGB2BGR:
+    case COLOR_BayerRG2BGR:
+    case COLOR_BayerGR2BGR:
+    case COLOR_BayerBG2BGR_VNG:
+    case COLOR_BayerGB2BGR_VNG:
+    case COLOR_BayerRG2BGR_VNG:
+    case COLOR_BayerGR2BGR_VNG:
+    case COLOR_BayerBG2BGR_EA:
+    case COLOR_BayerGB2BGR_EA:
+    case COLOR_BayerRG2BGR_EA:
+    case COLOR_BayerGR2BGR_EA:
+    case COLOR_BayerBG2BGRA:
+    case COLOR_BayerGB2BGRA:
+    case COLOR_BayerRG2BGRA:
+    case COLOR_BayerGR2BGRA:
+      return CvtFamily::BAYER;
+    case COLOR_YUV2BGR_NV21:
+    case COLOR_YUV2RGB_NV21:
+    case COLOR_YUV2BGR_NV12:
+    case COLOR_YUV2RGB_NV12:
+    case COLOR_YUV2BGRA_NV21:
+    case COLOR_YUV2RGBA_NV21:
+    case COLOR_YUV2BGRA_NV12:
+    case COLOR_YUV2RGBA_NV12:
+      return CvtFamily::YUV420SP2BGR;
+    case COLOR_YUV2BGR_YV12:
+    case COLOR_YUV2RGB_YV12:
+    case COLOR_YUV2BGRA_YV12:
+    case COLOR_YUV2RGBA_YV12:
+    case COLOR_YUV2BGR_IYUV:
+    case COLOR_YUV2RGB_IYUV:
+    case COLOR_YUV2BGRA_IYUV:
+    case COLOR_YUV2RGBA_IYUV:
+      return CvtFamily::YUV420P2BGR;
+    case COLOR_YUV2GRAY_420:
+      return CvtFamily::YUV420_2GRAY;
+    case COLOR_RGB2YUV_YV12:
+    case COLOR_BGR2YUV_YV12:
+    case COLOR_RGBA2YUV_YV12:
+    case COLOR_BGRA2YUV_YV12:
+    case COLOR_RGB2YUV_IYUV:
+    case COLOR_BGR2YUV_IYUV:
+    case COLOR_RGBA2YUV_IYUV:
+    case COLOR_BGRA2YUV_IYUV:
+      return CvtFamily::BGR2YUV420P;
+    case COLOR_YUV2RGB_UYVY:
+    case COLOR_YUV2BGR_UYVY:
+    case COLOR_YUV2RGBA_UYVY:
+    case COLOR_YUV2BGRA_UYVY:
+    case COLOR_YUV2RGB_YUY2:
+    case COLOR_YUV2BGR_YUY2:
+    case COLOR_YUV2RGB_YVYU:
+    case COLOR_YUV2BGR_YVYU:
+    case COLOR_YUV2RGBA_YUY2:
+    case COLOR_YUV2BGRA_YUY2:
+    case COLOR_YUV2RGBA_YVYU:
+    case COLOR_YUV2BGRA_YVYU:
+      return CvtFamily::YUV422_2BGR;
+    case COLOR_RGB2YUV_UYVY:
+    case COLOR_BGR2YUV_UYVY:
+    case COLOR_RGBA2YUV_UYVY:
+    case COLOR_BGRA2YUV_UYVY:
+    case COLOR_RGB2YUV_YUY2:
+    case COLOR_BGR2YUV_YUY2:
+    case COLOR_RGB2YUV_YVYU:
+    case COLOR_BGR2YUV_YVYU:
+    case COLOR_RGBA2YUV_YUY2:
+    case COLOR_BGRA2YUV_YUY2:
+    case COLOR_RGBA2YUV_YVYU:
+    case COLOR_BGRA2YUV_YVYU:
+      return CvtFamily::BGR2YUV422;
+    case COLOR_YUV2GRAY_UYVY:
+    case COLOR_YUV2GRAY_YUY2:
+      return CvtFamily::YUV422_2GRAY;
+    case COLOR_RGBA2mRGBA:
+      return CvtFamily::RGBA2MRGBA;
+    case COLOR_mRGBA2RGBA:
+      return CvtFamily::MRGBA2RGBA;
+    default:
+      return CvtFamily::Unknown;
+  }
+}
+
+}  // namespace detail
+
 } // cv
 
 #endif
